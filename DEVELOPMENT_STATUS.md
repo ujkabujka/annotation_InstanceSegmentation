@@ -1,0 +1,17 @@
+# Development status
+
+First working desktop build. The manager, shared folder initialization and repair, local imports, editor, guided review, VIA 2 export, verified project transfer and initial inference adapters are implemented. See [usage](README.md) and [model contracts](docs/INFERENCE_PIPELINE.md).
+
+## Evidence
+
+- 19 tests passed on Linux with Qt offscreen. Checks cover shared directory repair, model caching, local copies, reservations, revisions, corruption detection, drawing, approval, panel edits and overlapping tiles.
+- CPU smoke checks use generated U-Net state and untrained SAM ViT-B and Mask R-CNN networks. These check execution only. No production accuracy measurements.
+- A synthetic 8000 × 10000 image opened and advanced through guided review. A separate legacy VIA annotation example matched 25 image records and 51 regions using its metadata. Source photographs were unavailable for alignment checks.
+- Windows x64 CPython 3.12 dependencies resolved and unpacked offline with hash checks on Linux. The Windows binaries have not run here.
+
+## Next validation
+
+1. Exercise Start.cmd on Windows, including disconnected startup, SMB permissions, DPI scaling, CUDA memory pressure and interrupted transfers.
+2. Match U-Net layers, input preprocessing and outputs to actual weights. Evaluate SAM attachment trimming, small contour fidelity and instance seam duplicates. SegFormer and StarDist have folder discovery only.
+3. Benchmark complete 40-image jobs. Full images and reconstruction buffers must fit in RAM. Processing can resume at saved images but has no mid-image pause. Guided review currently covers the whole image at fixed 200% zoom.
+4. Harden multi-process access, review permissions and support more VIA metadata. The current release assumes one local writer and uses Windows permissions. It exports region types and geometry only.

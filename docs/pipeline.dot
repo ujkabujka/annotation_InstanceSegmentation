@@ -1,0 +1,21 @@
+digraph Pipeline {
+ graph [bgcolor="#101923",pad=.32,ranksep=.48,nodesep=.35]
+ node [shape=box,style="filled,rounded",fontname="DejaVu Sans",fontsize=12,color="#60d1ed",fontcolor="white",fillcolor="#143751",margin=".22,.12"]
+ edge [color="#91b8cc",fontcolor="white",fontname="DejaVu Sans",fontsize=10,arrowsize=.7]
+ common [label="Common folder\nModels  ·  Projects  ·  Configuration"]
+ project [label="Local project\nOriginals + project.json"]
+ sam [label="SAM panel pass\nCenter and corner prompts",fillcolor="#393363"]
+ draw [label="Resolve missing panels\nManual polygon",fillcolor="#694325"]
+ tiles [label="Native RGB tiles\n512 × 512"]
+ unet [label="U-Net\nBlend → threshold → contours",fillcolor="#393363"]
+ mask [label="Mask R-CNN\nMasks → box suppression",fillcolor="#393363"]
+ review [label="Edit and approve\nOriginal pixel coordinates",fillcolor="#114136"]
+ final [label="Verified transfer\nImages + VIA + summary"]
+ common -> project [label=" reserve and cache when connected"]
+ project -> sam -> draw -> tiles
+ sam -> tiles [label=" all valid"]
+ tiles -> unet -> review
+ tiles -> mask -> review
+ project -> review [label=" manual mode"]
+ review -> final
+}

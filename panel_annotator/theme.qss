@@ -1,0 +1,11 @@
+QWidget {background:#12181f;color:#e7eff7;font: 14px "Segoe UI", "DejaVu Sans";}
+QPushButton,QLineEdit,QComboBox,QDoubleSpinBox {background:#1d2631;border:1px solid #44525f;border-radius:5px;padding:9px 12px;}
+QPushButton:hover,QPushButton:checked {background:#154256;border-color:#14d8f3;}
+QPushButton#primary {background:#19dfee;color:#091925;border:0;font-weight:bold;padding:11px 18px;}
+QPushButton#primary:hover {background:#80f6ff;}
+QWidget:disabled {color:#87929e;}
+QTableWidget,QListWidget {border:1px solid #394756;border-radius:6px;selection-background-color:#144052;selection-color:#fff;}
+QHeaderView::section {background:#1f2934;border:0;padding:14px;}
+QTableWidget::item,QListWidget::item {padding:12px;border-bottom:1px solid #2b3540;}
+QCheckBox {padding:6px;}
+QProgressBar::chunk {background:#19dfee;}

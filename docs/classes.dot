@@ -1,0 +1,17 @@
+digraph Architecture {
+ graph [bgcolor="#101923",pad=.35,ranksep=.65,nodesep=.48]
+ node [shape=Mrecord,fontname="DejaVu Sans",fontsize=12,fontcolor="#f0f7ff",color="#65cde6",style=filled,fillcolor="#143751",margin="0.22,0.13"]
+ edge [color="#8eb9c8",fontcolor="#cedeea",fontname="DejaVu Sans",fontsize=10,arrowsize=.75]
+ Window [label="{Window  ·  QMainWindow|home, common, available\l|refresh()   new()   editor()\l}"]
+ NewProject [label="{NewProject  ·  QDialog|source, mode, sam, hole\l|update_mode()   confirm()\l}"]
+ Task [label="{Task  ·  QThread|fn, result, error\l|run()   report(message)\l}",fillcolor="#363059",color="#9782ff"]
+ Editor [label="{Editor  ·  QWidget|folder, index, checks\l|open()   approve()   step()\l}"]
+ Canvas [label="{Canvas  ·  QGraphicsView|im, tool, clip, history\l|commit()   paste()   undo()\l}",fillcolor="#114136",color="#66dab2"]
+ Navigator [label="{Navigator  ·  QWidget|thumb, factor, delta\l|paintEvent()   mousePressEvent()\l}",fillcolor="#114136",color="#66dab2"]
+ Window -> NewProject [style=dashed,label=" opens"]
+ Window -> Editor [dir=both,arrowtail=diamond,arrowhead=none,label=" 0..1"]
+ Window -> Task [style=dashed,label=" schedules"]
+ Editor -> Canvas [dir=both,arrowtail=diamond,arrowhead=none]
+ Editor -> Navigator [dir=both,arrowtail=diamond,arrowhead=none]
+ Navigator -> Canvas [label=" tracks"]
+}

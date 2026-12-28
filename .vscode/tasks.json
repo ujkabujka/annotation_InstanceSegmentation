@@ -1,0 +1,6 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {"label":"Run tests","type":"process","command":"${command:python.interpreterPath}","args":["-m","pytest","-q"],"group":"test"}
+    ]
+}

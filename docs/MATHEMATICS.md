@@ -1,0 +1,29 @@
+# Image geometry and reconstruction
+
+Coordinates use original decoded pixels with origin at top left and y increasing downward. Preserve the same EXIF orientation convention across the editor and inference. A panel polygon defines an axis-aligned crop domain. Its bounding box origin is $(x_0,y_0)$.
+
+## Tiling
+
+For a box axis of length $D$, tile width $P=512$, nominal overlap $O=128$ and stride $S=P-O=384$,
+
+$$N=1+\lceil\max(0,D-P)/S\rceil.$$
+
+Local starts are $s_i=\min(iS,\max(0,D-P))$. For 1000 pixels this gives 0, 384 and 488. Anchoring the last tile increases its overlap. Clamp the translated tile origin to the original image extent. Replicate boundary pixels only when the entire image axis is shorter than 512. Ignore padding in reconstruction. Pixel $(u,v)$ in a tile at $(a,b)$ maps to $(a+u,b+v)$.
+
+## Semantic reconstruction
+
+Use a positive separable Hann window. For $k$ between 0 and 511,
+
+$$h(k)=\tfrac12(1-\cos(2\pi k/511)),\qquad w(u,v)=\max(0.01,h(u)h(v)).$$
+
+Accumulate probabilities and weights in two float32 buffers. At a covered pixel $q$,
+
+$$p(q)=\frac{\sum_i w_i(q)p_i(q)}{\sum_i w_i(q)}.$$
+
+Uncovered pixels stay zero. A probability of 0.8 with weight 0.75 and 0.4 with weight 0.25 gives 0.7. Apply $p\ge t$ only after blending. Extract external contours. For nonzero moment $m_{00}$, retain the complete contour if $(m_{10}/m_{00},m_{01}/m_{00})$ lies inside or on the panel. Approximation tolerance is the smaller of one pixel and 0.5% of contour perimeter. Zero-area contours cannot form editable polygons.
+
+## Display transforms
+
+For zoom $z$ and viewport translation $d$, screen point $c=zq+d$ and original point $q=(c-d)/z$. A zoom at cursor $c$ preserves $q$ by choosing $d'=c-z'q$, subject to scroll bounds. Navigator scale is the smaller viewport-to-image dimension ratio, with centered padding subtracted before dividing by that scale. SAM handles its own resize and inverse internally.
+
+Guided review uses 200% zoom. A viewport width $V$ covers $V/2$ original pixels. Centers advance by 85% of that width with alternating row direction. This review grid is independent of inference tiles.

@@ -1,0 +1,402 @@
+"""Interactive geometry stays in image pixels. View changes never edit it."""
+
+from copy import deepcopy
+from math import degrees, hypot
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QTransform
+from PySide6.QtWidgets import QGraphicsScene, QGraphicsView
+
+from .inference import region
+from .storage import validate
+
+COLORS = {"panel": "#21dcfc", "hole": "#49e6a8", "natural": "#ffb84a"}
+
+
+def path_of(s):
+    path = QPainterPath()
+    if s["name"] == "polygon":
+        path.addPolygon(
+            QPolygonF(
+                [QPointF(x, y) for x, y in zip(s["all_points_x"], s["all_points_y"])]
+            )
+        )
+        path.closeSubpath()
+    else:
+        path.addEllipse(
+            QPointF(s["cx"], s["cy"]), s.get("r", s.get("rx")), s.get("r", s.get("ry"))
+        )
+        if s.get("theta"):
+            t = QTransform()
+            t.translate(s["cx"], s["cy"])
+            t.rotate(degrees(s["theta"]))
+            t.translate(-s["cx"], -s["cy"])
+            path = t.map(path)
+    return path
+
+
+def shift(shape, dx, dy):
+    s = deepcopy(shape)
+    if s["name"] == "polygon":
+        for axis, d in [("x", dx), ("y", dy)]:
+            key = "all_points_" + axis
+            s[key] = [a + d for a in s[key]]
+    else:
+        s["cx"] += dx
+        s["cy"] += dy
+    return s
+
+
+class Canvas(QGraphicsView):
+    changed = Signal()
+    moved = Signal()
+    notice = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setScene(QGraphicsScene(self))
+        self.setMouseTracking(True)
+        self.setBackgroundBrush(QColor("#0a1016"))
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.category = "hole"
+        self.tool = "Select"
+        self.hidden = set()
+        self.panel = False
+        self.space = False
+        self.hide_all = False
+        self.loupe = False
+        self.cursor_pos = QPointF()
+        self.im = None
+        self.horizontalScrollBar().valueChanged.connect(self.moved)
+        self.verticalScrollBar().valueChanged.connect(self.moved)
+
+    def load(self, im, pix):
+        self.im = im
+        self.scene().clear()
+        self.item = self.scene().addPixmap(pix)
+        self.setSceneRect(QRectF(pix.rect()))
+        self.history = []
+        self.future = []
+        self.clip = []
+        self.cancel()
+        self.fit()
+
+    def fit(self):
+        self.fitInView(self.sceneRect(), Qt.KeepAspectRatio)
+        self.moved.emit()
+
+    def cancel(self):
+        self.selected = set()
+        self.points = []
+        self.pan = None
+        self.drag = None
+        self.preview = None
+        self.viewport().update()
+
+    def set_tool(self, tool):
+        self.cancel()
+        self.tool = tool
+        self.setFocus()
+
+    def commit(self, rs, record=True):
+        trial = dict(self.im, regions=rs)
+        for r in rs:
+            if not self.sceneRect().contains(
+                path_of(r["shape_attributes"]).boundingRect()
+            ):
+                self.notice.emit("Shape must fit inside image")
+                self.cancel()
+                return
+        try:
+            if any(r["region_attributes"]["type"] == "panel" for r in rs):
+                validate(trial)
+        except ValueError as e:
+            self.notice.emit(str(e))
+            self.cancel()
+            return
+        if record:
+            self.history = (self.history + [self.im["regions"]])[-50:]
+            self.future.clear()
+        self.im.update(regions=rs, approved=False, changes=self.im["changes"] + 1)
+        self.cancel()
+        self.changed.emit()
+
+    def undo(self, redo=False):
+        src, dest = (self.future, self.history) if redo else (self.history, self.future)
+        if src:
+            dest.append(self.im["regions"])
+            self.commit(src.pop(), False)
+
+    def visible(self):
+        for i, r in enumerate(self.im["regions"]):
+            cat = r["region_attributes"]["type"]
+            if cat not in self.hidden:
+                yield i, cat, path_of(r["shape_attributes"])
+
+    def drawForeground(self, p, rect):
+        if not self.im or self.hide_all:
+            return
+        p.setRenderHint(QPainter.Antialiasing)
+        scale = self.transform().m11()
+        for i, cat, path in self.visible():
+            if not rect.intersects(path.boundingRect()):
+                continue
+            selected = i in self.selected
+            p.setPen(
+                QPen(
+                    QColor("#ffffff" if selected else COLORS.get(cat, "#d79aff")),
+                    1.6 / scale,
+                )
+            )
+            p.drawPath(path)
+            if selected:
+                for j in range(path.elementCount() - 1):
+                    pt = path.elementAt(j)
+                    p.drawRect(
+                        QRectF(pt.x - 3 / scale, pt.y - 3 / scale, 6 / scale, 6 / scale)
+                    )
+        p.setPen(QPen(QColor("#fff591"), 1.5 / scale))
+        if self.points:
+            p.drawPolyline(QPolygonF(self.points + [self.cursor_pos]))
+        if self.preview:
+            p.drawPath(self.preview)
+        if self.loupe:
+            source = QRectF(
+                self.cursor_pos - QPointF(12, 12), self.cursor_pos + QPointF(12, 12)
+            )
+            target = QRectF(
+                self.cursor_pos + QPointF(16 / scale, 16 / scale),
+                self.cursor_pos + QPointF(172 / scale, 172 / scale),
+            )
+            p.drawPixmap(target, self.item.pixmap(), source)
+            p.drawRect(target)
+
+    def wheelEvent(self, e):
+        pos = e.position().toPoint()
+        before = self.mapToScene(pos)
+        scale = self.transform().m11()
+        factor = (
+            min(32, max(0.005, scale * (1.25 if e.angleDelta().y() > 0 else 0.8)))
+            / scale
+        )
+        self.scale(factor, factor)
+        self.centerOn(
+            self.mapToScene(self.viewport().rect().center())
+            + before
+            - self.mapToScene(pos)
+        )
+        self.moved.emit()
+
+    def mousePressEvent(self, e):
+        self.setFocus()
+        pos = e.position().toPoint()
+        q = self.mapToScene(pos)
+        if e.button() == Qt.MiddleButton or self.space or self.tool == "Pan":
+            self.pan = pos
+            return
+        if e.button() != Qt.LeftButton or not self.sceneRect().contains(q):
+            return
+        tol = 6 / self.transform().m11()
+        if self.tool == "Polygon":
+            if len(self.points) >= 3 and (self.points[0] - q).manhattanLength() < tol:
+                self.complete()
+            else:
+                self.points.append(q.toPoint().toPointF())
+        elif self.tool in ["Circle", "Ellipse"]:
+            if not self.panel:
+                self.drag = ("draw", q, None, None)
+        else:
+            for i, cat, path in reversed(list(self.visible())):
+                if (cat == "panel") != self.panel:
+                    continue
+                s = self.im["regions"][i]["shape_attributes"]
+                if i in self.selected and s["name"] == "polygon":
+                    for k, (x, y) in enumerate(
+                        zip(s["all_points_x"], s["all_points_y"])
+                    ):
+                        if hypot(q.x() - x, q.y() - y) < tol:
+                            if (
+                                e.modifiers() & Qt.ShiftModifier
+                                and len(s["all_points_x"]) > 3
+                            ):
+                                v = deepcopy(s)
+                                for a in ("all_points_x", "all_points_y"):
+                                    v[a].pop(k)
+                                self.replace(i, v)
+                            else:
+                                self.drag = ("vertex", q, i, k)
+                            return
+                    if e.modifiers() & Qt.ControlModifier:
+                        v = deepcopy(s)
+
+                        def dist(j):
+                            a = QPointF(
+                                s["all_points_x"][j - 1], s["all_points_y"][j - 1]
+                            )
+                            b = QPointF(s["all_points_x"][j], s["all_points_y"][j])
+                            d = b - a
+                            t = QPointF.dotProduct(q - a, d) / max(
+                                1, QPointF.dotProduct(d, d)
+                            )
+                            return (q - a - d * min(1, max(0, t))).manhattanLength()
+
+                        k = min(range(len(v["all_points_x"])), key=dist)
+                        if dist(k) < tol:
+                            v["all_points_x"].insert(k, round(q.x()))
+                            v["all_points_y"].insert(k, round(q.y()))
+                            self.replace(i, v)
+                            return
+                if path.contains(q):
+                    if e.modifiers() & Qt.ControlModifier:
+                        self.selected.symmetric_difference_update({i})
+                    else:
+                        self.selected = {i}
+                    if e.modifiers() & Qt.AltModifier:
+                        self.drag = ("move", q, i, None)
+                    elif e.modifiers() & Qt.ShiftModifier and "cx" in s:
+                        self.drag = ("resize", QPointF(s["cx"], s["cy"]), i, None)
+                    break
+            else:
+                self.selected.clear()
+                if not self.panel:
+                    self.drag = ("box", q, None, None)
+        self.viewport().update()
+
+    def replace(self, i, s):
+        rs = self.im["regions"].copy()
+        rs[i] = dict(rs[i], shape_attributes=s)
+        self.commit(rs)
+
+    def shape(self, q):
+        action, start, i, k = self.drag
+        dx, dy = round(q.x() - start.x()), round(q.y() - start.y())
+        if i is not None:
+            s = self.im["regions"][i]["shape_attributes"]
+            if action == "move":
+                return shift(s, dx, dy)
+            if action == "vertex":
+                v = deepcopy(s)
+                v["all_points_x"][k] = round(q.x())
+                v["all_points_y"][k] = round(q.y())
+                return v
+        name = self.tool.lower() if i is None else s["name"]
+        v = dict(name=name, cx=round(start.x()), cy=round(start.y()))
+        if name == "circle":
+            v.update(r=max(1, round(hypot(dx, dy))))
+        else:
+            v.update(rx=max(1, abs(dx)), ry=max(1, abs(dy)), theta=0)
+        return v
+
+    def mouseMoveEvent(self, e):
+        pos = e.position().toPoint()
+        q = self.mapToScene(pos)
+        self.cursor_pos = q
+        if self.pan is not None:
+            delta = self.pan - pos
+            self.pan = pos
+            for bar, d in [
+                (self.horizontalScrollBar(), delta.x()),
+                (self.verticalScrollBar(), delta.y()),
+            ]:
+                bar.setValue(bar.value() + d)
+        elif self.drag:
+            if self.drag[0] == "box":
+                self.preview = QPainterPath()
+                self.preview.addRect(QRectF(self.drag[1], q).normalized())
+            else:
+                self.preview = path_of(self.shape(q))
+        if self.points or self.drag or self.loupe:
+            self.viewport().update()
+
+    def mouseReleaseEvent(self, e):
+        self.pan = None
+        if not self.drag or e.button() != Qt.LeftButton:
+            return
+        q = self.mapToScene(e.position().toPoint())
+        action, start, i, _ = self.drag
+        if action == "box":
+            rect = QRectF(start, q).normalized()
+            self.selected = {
+                j
+                for j, c, p in self.visible()
+                if c != "panel" and rect.contains(p.boundingRect())
+            }
+            self.preview = self.drag = None
+            self.viewport().update()
+        elif action == "draw":
+            self.commit(
+                self.im["regions"]
+                + [
+                    dict(
+                        shape_attributes=self.shape(q),
+                        region_attributes={"type": self.category},
+                    )
+                ]
+            )
+        else:
+            self.replace(i, self.shape(q))
+
+    def complete(self):
+        if len(self.points) >= 3:
+            r = region(
+                [(round(p.x()), round(p.y())) for p in self.points],
+                "panel" if self.panel else self.category,
+            )
+            self.commit(
+                [
+                    s
+                    for s in self.im["regions"]
+                    if not self.panel or s["region_attributes"]["type"] != "panel"
+                ]
+                + [r]
+            )
+
+    def copy(self):
+        if not self.panel:
+            self.clip = [self.im["regions"][i] for i in sorted(self.selected)]
+
+    def paste(self):
+        if not self.clip or self.panel:
+            return
+        bounds = QRectF()
+        for r in self.clip:
+            bounds = bounds.united(path_of(r["shape_attributes"]).boundingRect())
+        d = self.cursor_pos - bounds.center()
+        self.commit(
+            self.im["regions"]
+            + [
+                dict(
+                    r,
+                    shape_attributes=shift(
+                        r["shape_attributes"], round(d.x()), round(d.y())
+                    ),
+                )
+                for r in self.clip
+            ]
+        )
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Space:
+            self.space = True
+        elif e.key() == Qt.Key_H:
+            self.hide_all = True
+        elif e.key() == Qt.Key_Escape:
+            self.cancel()
+        elif e.key() == Qt.Key_Backspace and self.points:
+            self.points.pop()
+        elif e.key() == Qt.Key_Delete and self.selected and not self.panel:
+            self.commit(
+                [r for i, r in enumerate(self.im["regions"]) if i not in self.selected]
+            )
+        elif e.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.complete()
+        else:
+            return super().keyPressEvent(e)
+        self.viewport().update()
+
+    def keyReleaseEvent(self, e):
+        if e.key() == Qt.Key_Space:
+            self.space = False
+        if e.key() == Qt.Key_H:
+            self.hide_all = False
+        self.viewport().update()
