@@ -306,3 +306,42 @@ def test_two_images_keep_tool_but_reset_clipboard(dirs, app):
     assert ed.c.tool == "Ellipse" and ed.c.category == "natural"
     assert ed.c.clip == []
     ed.close()
+
+
+def test_panel_only_without_hole_checkpoint(dirs, app):
+    import hashlib
+
+    from PySide6.QtWidgets import QWidget
+
+    torch = pytest.importorskip("torch")
+    sam = pytest.importorskip("segment_anything")
+    torch.set_num_threads(3)
+    local, root, src = dirs
+    db.setup(root)
+    model = root / "Models/Panel/SAM/vit_b/test.pth"
+    torch.save(sam.sam_model_registry["vit_b"]().state_dict(), model)
+    parent = QWidget()
+    parent.home = local
+    parent.common = root
+    parent.available = db.setup(root)
+    parent.sizes = ["vit_b"]
+    parent.hw = "CPU"
+    dialog = NewProject(parent)
+    dialog.name.setText("Panel")
+    dialog.source.setText(str(src))
+    dialog.mode.setCurrentText("Panel only")
+    assert dialog.sam.isEnabled() and not dialog.hole.isEnabled()
+    assert not dialog.threshold.isEnabled()
+    dialog.confirm()
+    assert dialog.opts["model"] is None
+    folder = db.create(local, root, "Panel", src, dialog.opts)
+    root.rename(root.with_name("offline"))
+    project = db.read(folder / "project.json")
+    progress = []
+    ai.run(folder, project, progress.append, "cpu")
+    assert progress == ["Panel detection   1 / 1"]
+    assert db.read(folder / "project.json")["images"][0]["attempted"]
+    assert (
+        db.digest(src / "panel.png")
+        == hashlib.sha256((src / "panel.png").read_bytes()).hexdigest()
+    )

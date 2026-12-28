@@ -108,7 +108,10 @@ def check_name(name):
 
 def digest(path):
     with path.open("rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+        checksum = hashlib.sha256()
+        for block in iter(lambda: f.read(1024 * 1024), b""):
+            checksum.update(block)
+        return checksum.hexdigest()
 
 
 def reserve(common, project):
@@ -274,7 +277,8 @@ def cache_project_models(home, common, options):
         candidate.replace(dest)
         return str(dest)
 
-    options["model"] = pin(options["model"])
+    if options["mode"] != "Panel only":
+        options["model"] = pin(options["model"])
     options["sam"] = [options["sam"][0], pin(options["sam"][1])]
 
 

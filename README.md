@@ -4,9 +4,9 @@ A Windows-first PySide6 desktop application for reviewing large panel photograph
 
 ## Start on Windows
 
-1. Install 64-bit CPython 3.12 with the Python launcher and pip. Extract the application to a writable local directory. Use a short path such as `C:\PanelApp`.
+1. Install 64-bit CPython 3.12 or 3.10.6 with the Python launcher and pip. Extract the application to a writable local directory. Use a short path such as `C:\PanelApp`.
 2. Double-click **Start.cmd**. It creates a private environment and runs the editor. An offline distribution includes a sibling `wheels` folder. A source checkout downloads dependencies on first run.
-3. For optional CPU inference run **Install-AI-CPU.cmd** once. Reopen **Start.cmd**. For NVIDIA builds see [development](docs/DEVELOPMENT.md). Checkpoints are separate.
+3. For optional CPU inference run **Install-AI-CPU.cmd** once. Reopen **Start.cmd**. For NVIDIA builds follow the CUDA section below. Checkpoints are separate.
 4. Select **Common folder…** on the main screen. Choose or create an empty local folder or select an existing Windows share such as `\\server\Panels`. Pick the root once. The app saves the selection under `%LOCALAPPDATA%\PanelAnnotator` and creates missing subfolders on selection, startup and **Refresh**. Existing contents are preserved.
 
 ```text
@@ -27,6 +27,37 @@ Common folder/
 ```
 
 Use **Models** to open a directory. Place trusted nonempty .pth or .pt state dictionaries in the corresponding folder, then **Refresh**. Use **Import local checkpoint** for a private copy. SegFormer and StarDist are discovery only. [Model contracts](docs/INFERENCE_PIPELINE.md) explain which weights work. Detection alone does not verify compatibility.
+
+## VS Code with NVIDIA CUDA on Windows
+
+Use an updated checkout and 64-bit CPython. This example targets **3.10.6**. Run `py -3.10 --version` to verify which patch version the launcher selects. A current patched interpreter is preferable when possible. If you already have a .venv for a different Python, use a fresh checkout or rename the environment first.
+
+In VS Code open the project root and run these PowerShell commands. They use the environment interpreter directly, so no activation script or execution-policy change is necessary.
+
+```powershell
+nvidia-smi
+py -3.10 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install torch==2.8.0+cu128 torchvision==0.23.0+cu128 --extra-index-url https://download.pytorch.org/whl/cu128
+.\.venv\Scripts\python.exe -m pip install segment-anything==1.0
+.\.venv\Scripts\python.exe -c "import torch, torchvision, segment_anything; print(torch.__version__, torch.version.cuda, torch.cuda.is_available()); print(torch.cuda.get_device_name(0), torch.ones(1, device='cuda'))"
+.\.venv\Scripts\python.exe -m panel_annotator
+```
+
+This example needs an NVIDIA GPU and a driver compatible with CUDA 12.8. The wheels provide the runtime. A separate CUDA Toolkit is normally unnecessary. The check should print True, the GPU name and a CUDA tensor. If nvidia-smi fails or the tensor fails, check the driver and [PyTorch wheel choices](https://pytorch.org/get-started/previous-versions/#v280) before relying on GPU inference. Skip Install-AI-CPU.cmd for CUDA. Use **Python: Select Interpreter** in VS Code to choose `.venv\Scripts\python.exe`, then F5 for subsequent runs. The older offline bundle targets Python 3.12 CPU only.
+
+## Test SAM without a hole model
+
+Choose **Common folder…** once. For example, choose `D:\PanelShare`, then copy one or more original SAM checkpoints into these auto-created folders. Filenames are examples. The directory determines the architecture.
+
+| Original SAM weights | Folder under the common root |
+|---|---|
+| `sam_vit_b_01ec64.pth` | `Models/Panel/SAM/vit_b/` |
+| `sam_vit_l_0b3195.pth` | `Models/Panel/SAM/vit_l/` |
+| `sam_vit_h_4b8939.pth` | `Models/Panel/SAM/vit_h/` |
+
+Start with ViT-B. **Refresh** updates the catalog. Larger variants require [sufficient free memory](docs/INFERENCE_PIPELINE.md). Choose **New project → Panel only**, select a SAM checkpoint and a folder containing one or two JPG or PNG images, then **Create & start**. Check that the panel outline excludes the lifting attachment. Use **Edit panel** to correct it or draw a missing polygon. This mode never runs hole inference. Use a separate project for later automatic hole detection.
 
 ## First project
 

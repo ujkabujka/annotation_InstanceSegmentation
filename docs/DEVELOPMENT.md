@@ -1,6 +1,6 @@
 # Development
 
-Use Python 3.12 x64. From the checkout run the following in PowerShell with uv installed.
+Use Python 3.12 or 3.10.6 x64. For NVIDIA setup see the [README](../README.md#vs-code-with-nvidia-cuda-on-windows). From the checkout run the following in PowerShell with uv installed.
 
 ```powershell
 uv sync --frozen
@@ -21,6 +21,8 @@ On a connected Windows x64 host with Python 3.12 run
 py -3.12 -m pip download --only-binary=:all: --require-hashes -r requirements.txt -r ai-windows.txt -d wheels
 ```
 
-Transfer the source and wheels folder together. Leave .venv behind. Bring the official Python 3.12 x64 installer and Microsoft Visual C++ 2015–2022 x64 runtime if needed. For CUDA prepare a separate compatible wheel set. The CPU lock applies to Windows only.
+For Python 3.10.6 use the matching Python launcher, replace ai-windows.txt with ai-windows310.txt and generate that lock with the same compile command below using --python-version 3.10.6.
+
+Transfer the source and wheels folder together. Leave .venv behind. Bring the matching official Python x64 installer and Microsoft Visual C++ 2015–2022 x64 runtime if needed. For CUDA prepare a separate compatible wheel set. The CPU lock applies to Windows only.
 
 Refresh dependency lists after reviewing updates with `uv export --frozen --no-dev --no-emit-project --no-header -o requirements.txt` and `uv pip compile ai.txt --python-platform windows --python-version 3.12 --generate-hashes --no-header -o ai-windows.txt`.

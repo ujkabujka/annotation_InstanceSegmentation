@@ -66,7 +66,7 @@ class NewProject(QDialog):
         self.available = window.available
         self.home = window.home
         self.mode = QComboBox()
-        self.mode.addItems(["Manual", "Semantic", "Instance"])
+        self.mode.addItems(["Manual", "Panel only", "Semantic", "Instance"])
         form.addRow("Annotation mode", self.mode)
         self.sam = QComboBox()
         self.hole = QComboBox()
@@ -112,8 +112,9 @@ class NewProject(QDialog):
                 self.hole.addItem(
                     f"{family.split('/')[-1]} · {self.label(path)}", str(path)
                 )
-        for w in (self.sam, self.hole, self.threshold):
-            w.setEnabled(mode != "Manual")
+        self.sam.setEnabled(mode != "Manual")
+        for w in (self.hole, self.threshold):
+            w.setEnabled(mode in ("Semantic", "Instance"))
 
     def browse(self):
         path = QFileDialog.getExistingDirectory(self, "Select one image folder")
@@ -126,7 +127,9 @@ class NewProject(QDialog):
             return QMessageBox.warning(
                 self, "Missing fields", "Enter a project name and source folder."
             )
-        if mode != "Manual" and (not self.sam.count() or not self.hole.count()):
+        if (mode != "Manual" and not self.sam.count()) or (
+            self.hole.isEnabled() and not self.hole.count()
+        ):
             return QMessageBox.warning(
                 self,
                 "Models unavailable",

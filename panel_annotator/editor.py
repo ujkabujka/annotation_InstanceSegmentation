@@ -91,7 +91,8 @@ class Editor(QWidget):
             button(top, name, fn).setToolTip(key)
             QShortcut(key, self, activated=fn)
         if p["options"]["mode"] != "Manual":
-            button(top, "Threshold", self.threshold)
+            if p["options"]["mode"] != "Panel only":
+                button(top, "Threshold", self.threshold)
             button(top, "Run pending", self.pending)
         button(top, "Finish project", self.done, True)
         row = QHBoxLayout()
@@ -274,7 +275,7 @@ class Editor(QWidget):
             self.edit_panel.setChecked(False)
             if (
                 missing
-                and self.p["options"]["mode"] != "Manual"
+                and self.p["options"]["mode"] in ("Semantic", "Instance")
                 and not any(panel_of(i) is None for i in self.p["images"])
                 and any(not i["processed"] for i in self.p["images"])
             ):

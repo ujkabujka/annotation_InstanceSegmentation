@@ -263,8 +263,11 @@ def run(folder, project, report, device=None):
 
             batch("Panel detection", detect)
             del predictor
-        if any(panel_of(i) is None for i in images):
-            return "Draw the missing panels, then confirm to start hole detection."
+        missing = any(panel_of(i) is None for i in images)
+        if opts["mode"] == "Panel only":
+            return "Use Edit panel to draw the missing panels." if missing else ""
+        if missing:
+            return "Draw the missing panels to start hole detection."
         instance = opts["mode"] == "Instance"
         if instance:
             from torchvision.models.detection import maskrcnn_resnet50_fpn

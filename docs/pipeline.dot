@@ -13,6 +13,7 @@ digraph Pipeline {
  final [label="Verified transfer\nImages + VIA + summary"]
  common -> project [label=" reserve and cache when connected"]
  project -> sam -> draw -> tiles
+ sam -> review [label=" panel only"]
  sam -> tiles [label=" all valid"]
  tiles -> unet -> review
  tiles -> mask -> review
