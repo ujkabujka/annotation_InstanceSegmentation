@@ -26,3 +26,14 @@ For Python 3.10.6 use the matching Python launcher, replace ai-windows.txt with 
 Transfer the source and wheels folder together. Leave .venv behind. Bring the matching official Python x64 installer and Microsoft Visual C++ 2015–2022 x64 runtime if needed. For CUDA prepare a separate compatible wheel set. The CPU lock applies to Windows only.
 
 Refresh dependency lists after reviewing updates with `uv export --frozen --no-dev --no-emit-project --no-header -o requirements.txt` and `uv pip compile ai.txt --python-platform windows --python-version 3.12 --generate-hashes --no-header -o ai-windows.txt`.
+
+## Offline CUDA
+
+On a connected Windows x64 computer using Python 3.10.6, download the target PC's build from the [driver table](../README.md#one-click-nvidia-setup-on-windows). For cu128 use the following commands.
+
+```powershell
+py -3.10 -m pip download --only-binary=:all: -r requirements.txt -d wheels-cuda/cu128
+py -3.10 -m pip download --only-binary=:all: --extra-index-url https://download.pytorch.org/whl/cu128 torch==2.8.0+cu128 torchvision==0.23.0+cu128 segment-anything==1.0 -d wheels-cuda/cu128
+```
+
+For cu126 change every cu128 to cu126. For cu118 also change the versions to torch 2.7.1 and torchvision 0.22.1. Transfer the complete wheels-cuda directory with the project. Install-AI-CUDA.cmd automatically uses the matching subfolder with pip's --no-index flag when present. A partial folder will cause installation to fail. Launch with `.venv\Scripts\python.exe -m panel_annotator` to skip subsequent package checks.

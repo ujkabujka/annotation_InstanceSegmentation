@@ -9,6 +9,7 @@ First working desktop build. The manager, shared folder initialization and repai
 - A synthetic 8000 × 10000 image opened and advanced through guided review. A separate legacy VIA annotation example matched 25 image records and 51 regions using its metadata. Source photographs were unavailable for alignment checks.
 - Windows x64 CPython 3.12 dependencies resolved and unpacked offline with hash checks on Linux. The Windows binaries have not run here.
 - Panel only mode ran with generated ViT-B weights after disconnecting the simulated share. Windows Python 3.10.6 CPU and CUDA 12.8 dependency resolution passed. CUDA execution remains untested.
+- Install-AI-CUDA.cmd now delegates setup to install_cuda.py. All 35 tests passed under Linux Python 3.10.6 including simulated driver, wheel selection and virtual environment failure cases. Windows x64 Python 3.10.6 package resolution succeeded for cu118, cu126 and cu128. The Windows launcher and actual GPU operation require Windows NVIDIA hardware.
 
 ## Next validation
 

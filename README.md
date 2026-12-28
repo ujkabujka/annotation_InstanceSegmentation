@@ -5,7 +5,7 @@ A Windows-first PySide6 desktop application for reviewing large panel photograph
 ## Start on Windows
 
 1. Install 64-bit CPython 3.12 or 3.10.6 with the Python launcher and pip. Extract the application to a writable local directory. Use a short path such as `C:\PanelApp`.
-2. Double-click **Start.cmd**. It creates a private environment and runs the editor. An offline distribution includes a sibling `wheels` folder. A source checkout downloads dependencies on first run.
+2. For NVIDIA, use [one-click CUDA setup](#one-click-nvidia-setup-on-windows) first. Otherwise double-click **Start.cmd**. It creates a private environment and runs the editor. An offline distribution includes a sibling `wheels` folder. A source checkout downloads dependencies on first run.
 3. For optional CPU inference run **Install-AI-CPU.cmd** once. Reopen **Start.cmd**. For NVIDIA builds follow the CUDA section below. Checkpoints are separate.
 4. Select **Common folder…** on the main screen. Choose or create an empty local folder or select an existing Windows share such as `\\server\Panels`. Pick the root once. The app saves the selection under `%LOCALAPPDATA%\PanelAnnotator` and creates missing subfolders on selection, startup and **Refresh**. Existing contents are preserved.
 
@@ -28,7 +28,27 @@ Common folder/
 
 Use **Models** to open a directory. Place trusted nonempty .pth or .pt state dictionaries in the corresponding folder, then **Refresh**. Use **Import local checkpoint** for a private copy. SegFormer and StarDist are discovery only. [Model contracts](docs/INFERENCE_PIPELINE.md) explain which weights work. Detection alone does not verify compatibility.
 
+## One-click NVIDIA setup on Windows
+
+1. Install **64-bit CPython 3.10.6** with the Python launcher and an NVIDIA driver. Close Panel Annotator. Use **Install-AI-CUDA.cmd** before the first Start.cmd run so the project uses 3.10.6 even if Python 3.12 is installed.
+2. Double-click **Install-AI-CUDA.cmd** in the project root. The installer checks Python and the first GPU reported by `nvidia-smi`. It creates or reuses `.venv`, installs the app, PyTorch, torchvision and Segment Anything 1.0, then checks package consistency and runs a torchvision operation on CUDA. It leaves an incompatible environment intact. Rename that folder before retrying.
+3. After **CUDA and SAM ready**, run **Start.cmd** or select `.venv\Scripts\python.exe` in VS Code and press F5. Follow [Test SAM](#test-sam-without-a-hole-model) to add your checkpoint.
+
+The installer uses the maximum CUDA version reported by the driver and the GPU compute capability. A separate CUDA Toolkit is normally unnecessary.
+
+| Driver supports | Selected wheels | PyTorch / torchvision |
+|---|---|---|
+| 12.8 or newer, compute capability 7.5 or newer | cu128 | 2.8.0 / 0.23.0 |
+| 12.6 or newer otherwise | cu126 | 2.8.0 / 0.23.0 |
+| 11.8 through 12.5 | cu118 | 2.7.1 / 0.22.1 |
+
+Compute capability 10.0 and above requires at least CUDA 12.8 here. Below 5.0, use CPU mode. If driver detection or GPU verification fails, read the console error before closing the window. The installer never updates your NVIDIA driver or downloads model weights.
+
+Internet access is needed unless you [prepare matching offline wheels](docs/DEVELOPMENT.md#offline-cuda). The previous CPU bundle cannot supply CUDA wheels.
+
 ## VS Code with NVIDIA CUDA on Windows
+
+Manual alternative if you prefer to install the packages yourself.
 
 Use an updated checkout and 64-bit CPython. This example targets **3.10.6**. Run `py -3.10 --version` to verify which patch version the launcher selects. A current patched interpreter is preferable when possible. If you already have a .venv for a different Python, use a fresh checkout or rename the environment first.
 
