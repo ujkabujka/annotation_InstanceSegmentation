@@ -345,3 +345,245 @@ def test_panel_only_without_hole_checkpoint(dirs, app):
         db.digest(src / "panel.png")
         == hashlib.sha256((src / "panel.png").read_bytes()).hexdigest()
     )
+
+
+def test_setup_gate_and_sam_override(dirs, app, monkeypatch):
+    from PySide6.QtGui import QDesktopServices
+
+    from panel_annotator.__main__ import RunModel
+
+    local, root, src = dirs
+    monkeypatch.setattr(ai, "hardware", lambda: ("CPU", ["vit_b"]))
+    win = Window(local)
+    wait(win, app)
+    assert not win.create_button.isEnabled() and not win.table.isEnabled()
+    monkeypatch.setattr(win, "catalog", lambda: None)
+    win.refresh(root)
+    wait(win, app)
+    assert win.create_button.isEnabled() and str(root) in win.connection.text()
+    opened = []
+    monkeypatch.setattr(
+        QDesktopServices,
+        "openUrl",
+        lambda url: opened.append(url.toLocalFile()) or True,
+    )
+    win.connection.linkActivated.emit("folder")
+    assert opened == [root.as_posix()]
+    path = root / "Models/Panel/SAM/vit_h/only.pth"
+    path.write_bytes(b"placeholder")
+
+    def inspect(d):
+        d.mode.setCurrentText("Panel only")
+        assert d.sam.currentData() == ["vit_h", str(path)]
+        return 0
+
+    monkeypatch.setattr(NewProject, "exec", inspect)
+    win.new()
+    wait(win, app)
+    win.sizes = []
+    assert NewProject(win).sam.count() == 1
+    (src / "second.png").write_bytes((src / "panel.png").read_bytes())
+    folder = db.create(local, root, "Trial", src, dict(mode="Manual"))
+    win.editor(folder)
+    app.processEvents()
+
+    def accept(d):
+        assert d.model.currentData()["sam"] == ["vit_h", str(path)]
+        return 1
+
+    monkeypatch.setattr(RunModel, "exec", accept)
+
+    def fake_run(folder, p, report, device, *, checkpoint):
+        assert not checkpoint
+        p["images"][0]["regions"].append(PANEL)
+
+    monkeypatch.setattr(ai, "run", fake_run)
+    win.centralWidget().p["images"][1]["regions"] = [PANEL]
+    win.centralWidget().ask_model("panel")
+    wait(win, app)
+    assert win.centralWidget().c.im["regions"] == [PANEL]
+    (root / "Models/Holes/Semantic/UNet/test.pth").write_bytes(b"sample")
+
+    def whole(d):
+        assert d.model.currentData()["mode"] == "Semantic"
+        d.scope.setCurrentIndex(1)
+        return 1
+
+    def holes(folder, p, report, device, *, checkpoint):
+        assert p["options"]["mode"] == "Semantic" and not checkpoint
+        assert len(p["images"]) == 2
+        for im in p["images"]:
+            assert im["regions"] == [PANEL]
+            im.update(processed=True, pending_holes=False)
+            im["regions"].append(ai.region([(50, 50), (60, 50), (60, 60)], "hole"))
+
+    monkeypatch.setattr(RunModel, "exec", whole)
+    monkeypatch.setattr(ai, "run", holes)
+    win.centralWidget().ask_model("holes")
+    wait(win, app)
+    assert all(len(im["regions"]) == 2 for im in win.centralWidget().p["images"])
+    win.close()
+
+
+def test_rotation_draft_and_save_failure(dirs, app, monkeypatch):
+    from panel_annotator.editor import Editor
+
+    local, root, src = dirs
+    QImage(400, 600, QImage.Format_RGB32).save(str(src / "second.png"))
+    folder = db.create(local, None, "Local", src, dict(mode="Manual"))
+    p = db.read(folder / "project.json")
+    ed = Editor(folder, p)
+    ed.show()
+    app.processEvents()
+    c = ed.c
+    assert c.im["rotation"] == 90 and c.transform().m12() < 0
+    ed.edit_panel.setChecked(True)
+    c.commit([PANEL])
+    ed.edit_panel.setChecked(True)
+    c.commit([PANEL])
+    assert ed.edit_panel.isChecked()
+    ed.edit_panel.setChecked(False)
+    for angle in (180, 270, 0, 90, 180):
+        ed.rotate_left()
+        assert c.im["rotation"] == angle and c.zoom > 0
+        ed.guide()
+        assert c.zoom == pytest.approx(2)
+    assert db.read(folder / "project.json")["images"][0]["rotation"] == 180
+    assert c.im["regions"] == [PANEL]
+    ed.tool("Polygon")
+    ed.checks["hole"].setChecked(False)
+    QTest.mouseClick(c.viewport(), Qt.LeftButton, pos=c.viewport().rect().center())
+    assert not c.points
+    ed.tool("Polygon")
+    assert ed.checks["hole"].isChecked()
+    c.points = [QPointF(50, 50), QPointF(90, 50), QPointF(90, 90)]
+    ed.tool("Circle")
+    ed.images.setCurrentRow(1)
+    assert ed.index == 0 and len(c.points) == 3 and c.tool == "Polygon"
+    c.cancel()
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr("panel_annotator.editor.dump", fail)
+        ed.approve()
+        assert not c.im["approved"] and "UNSAVED" in ed.info.text()
+        ed.images.setCurrentRow(1)
+        assert ed.index == 0 and not ed.ready()
+    ed.images.setCurrentRow(1)
+    assert c.im["rotation"] == 0
+    ed.images.setCurrentRow(0)
+    assert c.im["rotation"] == 180 and not ed.unsaved
+    c.im["regions"].append(
+        dict(
+            shape_attributes=dict(
+                name="ellipse", cx=100, cy=100, rx=10, ry=4, theta=np.pi / 2
+            ),
+            region_attributes={"type": "hole"},
+        )
+    )
+    c.drag = ("resize", QPointF(100, 100), 1, None)
+    shape = c.shape(QPointF(110, 120))
+    assert (shape["rx"], shape["ry"], shape["theta"]) == (20, 10, np.pi / 2)
+    ed.close()
+
+
+def test_staged_replacement_and_pending(dirs, monkeypatch):
+    local, root, src = dirs
+    (src / "second.png").write_bytes((src / "panel.png").read_bytes())
+    folder = db.create(
+        local, None, "Project", src, dict(mode="Semantic", threshold=0.5)
+    )
+    file = folder / "project.json"
+    p = db.read(file)
+    hole = ai.region([(80, 80), (90, 80), (85, 90)], "hole")
+    for im in p["images"]:
+        im["regions"] = [PANEL, hole]
+        with pytest.raises(ValueError, match="incomplete"):
+            db.reviewable(im)
+        im.update(processed=True, pending_holes=False)
+    db.dump(file, p)
+    opts = dict(mode="Semantic", model="test", threshold=0.7)
+
+    def fail(folder, stage, *args, **kwargs):
+        assert stage["images"][0]["regions"] == [PANEL]
+        stage["images"][0].update(processed=True, pending_holes=False)
+        raise RuntimeError("inference failed")
+
+    monkeypatch.setattr(ai, "run", fail)
+    with pytest.raises(RuntimeError):
+        ai.run_selected(folder, p, print, opts, [0, 1])
+    assert db.read(file) == p and p["images"][0]["regions"] == [PANEL, hole]
+    monkeypatch.setattr(ai, "run", lambda *args, **kwargs: None)
+    assert "retained" in ai.run_selected(folder, p, print, dict(mode="Panel only"), [0])
+    assert db.read(file) == p
+
+    def success(folder, stage, *args, **kwargs):
+        for im in stage["images"]:
+            im.update(processed=True, pending_holes=False)
+
+    monkeypatch.setattr(ai, "run", success)
+    ai.run_selected(folder, p, print, opts, [1])
+    updated = db.read(file)
+    assert updated["images"][0] == p["images"][0]
+    assert updated["images"][1]["regions"] == [PANEL]
+    assert db.read(folder / "before-inference.json") == p
+
+
+def test_original_and_import_guards(dirs):
+    local, root, src = dirs
+    db.setup(root)
+    root.rename(root.with_name("gone"))
+    folder = db.create(local, root, "Test", src, dict(mode="Manual"))
+    p = db.read(folder / "project.json")
+    assert p["provisional"]
+    im = p["images"][0]
+    for shape in [
+        dict(name="circle", cx=10, cy=10),
+        dict(name="ellipse", cx=10, cy=10, rx=1, ry=20, theta=1.57),
+        dict(name="polygon", all_points_x=[1, 2, 3], all_points_y=[2, 3]),
+    ]:
+        record = dict(
+            regions=[
+                PANEL,
+                dict(shape_attributes=shape, region_attributes={"type": "hole"}),
+            ]
+        )
+        with pytest.raises(ValueError):
+            db.import_via({im["filename"] + str(im["size"]): record}, p)
+        assert not im["regions"]
+    im.update(regions=[PANEL], approved=True)
+    path = folder / "images" / im["filename"]
+    path.write_bytes(path.read_bytes()[:-1] + b"X")
+    with pytest.raises(ValueError, match="content changed"):
+        db.publish(folder, root, p)
+
+
+def test_mask_seam_and_tab():
+    groups = ai.stitch_masks(
+        [
+            (0.9, (0, 0, 512, 512), (270, 20, 512, 370), np.ones((350, 242), np.uint8)),
+            (
+                0.8,
+                (384, 0, 896, 512),
+                (384, 20, 620, 370),
+                np.ones((350, 236), np.uint8),
+            ),
+            (0.7, (384, 0, 896, 512), (384, 371, 400, 380), np.ones((9, 16), np.uint8)),
+        ]
+    )
+    assert len(groups) == 2 and groups[0][2].sum() == 350 * 350
+
+    class Predictor:
+        def set_image(self, image):
+            pass
+
+        def predict(self, **kwargs):
+            mask = np.zeros((1000, 1000), bool)
+            mask[150:900, 150:850] = True
+            mask[50:150, 480:520] = True
+            return [mask], [1.0], None
+
+    panel = ai.sam_polygon(Predictor(), np.zeros((1000, 1000, 3), np.uint8))
+    assert min(panel["shape_attributes"]["all_points_y"]) == 150

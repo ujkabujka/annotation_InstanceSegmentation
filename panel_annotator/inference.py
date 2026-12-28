@@ -1,10 +1,12 @@
 """CPU and CUDA adapters. All geometry leaves this module in original pixels."""
 
+from copy import deepcopy
+
 import cv2
 import numpy as np
 import psutil
 
-from .storage import dump
+from .storage import bind_original, dump, validate
 
 
 def hardware():
@@ -146,8 +148,14 @@ def unet():
 def load(model, path, device):
     import torch
 
-    weights = torch.load(path, map_location="cpu", weights_only=True)
-    model.load_state_dict(weights.get("state_dict", weights), strict=True)
+    try:
+        weights = torch.load(path, map_location="cpu", weights_only=True)
+        state = weights.get("state_dict", weights)
+        model.load_state_dict(state, strict=True)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Could not load {path} as {type(model).__name__}. Check the checkpoint architecture and file. {exc}"
+        ) from exc
     return model.eval().to(device)
 
 
@@ -190,9 +198,9 @@ def sam_polygon(predictor, rgb):
         rows = np.flatnonzero(
             mask[y : y + height, x : x + width].sum(axis=1) > 0.55 * width
         )
-        if rows.size and 0 < rows[0] < height * 0.08:
+        if rows.size and 0 < rows[0] < height * 0.25:
             top = y + int(rows[0])
-            if mask[top - 1].sum() < 0.3 * width:
+            if mask[y:top, x : x + width].sum(axis=1).max() < 0.3 * width:
                 c[:, 0, 1] = np.maximum(c[:, 0, 1], top)
         quality = score * area / (width * height)
         if quality > max(0.45, rank):
@@ -203,34 +211,84 @@ def sam_polygon(predictor, rgb):
     return best
 
 
-def instance_regions(rgb, panel, model, tensor, threshold):
-    import torch
-    from torchvision.ops import nms
+def stitch_masks(candidates):
+    """Match masks in common tile pixels, allowing at most one member per tile."""
+    groups = []
+    for _, tile, box, mask in sorted(candidates, key=lambda item: -item[0]):
+        x, y, x2, y2 = box
+        best = None
+        best_iou = 0.55
+        for index, (tiles_seen, rect, merged) in enumerate(groups):
+            a, b, a2, b2 = rect
+            if tile in tiles_seen or x >= a2 or y >= b2 or x2 <= a or y2 <= b:
+                continue
+            for other in tiles_seen:
+                left, top = max(tile[0], other[0]), max(tile[1], other[1])
+                right, bottom = min(tile[2], other[2]), min(tile[3], other[3])
+                if left >= right or top >= bottom:
+                    continue
 
+                def visible(bounds, arr):
+                    u, v, r, d = bounds
+                    if u >= right or v >= bottom or r <= left or d <= top:
+                        return 0
+                    return cv2.countNonZero(
+                        arr[max(0, top - v) : bottom - v, max(0, left - u) : right - u]
+                    )
+
+                sx, sy = max(left, x, a), max(top, y, b)
+                ex, ey = min(right, x2, a2), min(bottom, y2, b2)
+                if ex <= sx or ey <= sy:
+                    continue
+                overlap = cv2.countNonZero(
+                    mask[sy - y : ey - y, sx - x : ex - x]
+                    & merged[sy - b : ey - b, sx - a : ex - a]
+                )
+                if not overlap:
+                    continue
+                union = visible(box, mask) + visible(rect, merged) - overlap
+                iou = overlap / union
+                if iou > best_iou:
+                    best_iou = iou
+                    best = index
+        if best is None:
+            groups.append(({tile}, box, mask))
+            continue
+        seen, (a, b, a2, b2), old = groups[best]
+        left, t, r, d = min(x, a), min(y, b), max(x2, a2), max(y2, b2)
+        out = np.zeros((d - t, r - left), np.uint8)
+        out[b - t : b2 - t, a - left : a2 - left] = old
+        out[y - t : y2 - t, x - left : x2 - left] |= mask
+        groups[best] = (seen | {tile}, (left, t, r, d), out)
+    return groups
+
+
+def instance_regions(rgb, panel, model, tensor, threshold):
     candidates = []
     for x, y, h, w, tile in tiles(rgb, panel):
         result = model([tensor(tile)])[0]
-        for score, box, mask in zip(result["scores"], result["boxes"], result["masks"]):
+        for score, mask in zip(result["scores"], result["masks"]):
             if score.item() < threshold:
                 continue
-            c = list(
-                contours((mask[0, :h, :w] > 0.5).byte().cpu().numpy(), panel, (x, y))
-            )
-            if c:
-                candidates.append(
-                    (box.cpu() + torch.tensor([x, y, x, y]), score.cpu(), c[0])
+            binary = (mask[0, :h, :w] > 0.5).byte().cpu().numpy()
+            a, b, m, n = cv2.boundingRect(binary)
+            if not m or not n:
+                continue
+            candidates.append(
+                (
+                    score.item(),
+                    (x, y, x + w, y + h),
+                    (x + a, y + b, x + a + m, y + b + n),
+                    binary[b : b + n, a : a + m].copy(),
                 )
-    if not candidates:
-        return []
-    keep = nms(
-        torch.stack([c[0] for c in candidates]),
-        torch.stack([c[1] for c in candidates]),
-        0.45,
-    )
-    return [candidates[i][2] for i in keep.tolist()]
+            )
+    regions = []
+    for _, (x, y, _, _), mask in stitch_masks(candidates):
+        regions.extend(contours(mask, panel, (x, y)))
+    return regions
 
 
-def run(folder, project, report, device=None):
+def run(folder, project, report, device=None, *, checkpoint=True):
     import torch
 
     opts = project["options"]
@@ -241,14 +299,21 @@ def run(folder, project, report, device=None):
         for i, im in enumerate(images):
             report(f"{stage}   {i + 1} / {len(images)}")
             process(im)
-            dump(folder / "project.json", project)
+            if checkpoint:
+                dump(folder / "project.json", project)
 
     def rgb(im):
+        bind_original(folder, im)
         return image(folder / "images" / im["filename"])
 
     with torch.inference_mode():
         if any(panel_of(i) is None and not i.get("attempted") for i in images):
-            from segment_anything import SamPredictor, sam_model_registry
+            try:
+                from segment_anything import SamPredictor, sam_model_registry
+            except ImportError as exc:
+                raise RuntimeError(
+                    "Install the AI packages in this interpreter before running SAM."
+                ) from exc
 
             size, path = opts["sam"]
             predictor = SamPredictor(load(sam_model_registry[size](), path, device))
@@ -259,6 +324,7 @@ def run(folder, project, report, device=None):
                 result = sam_polygon(predictor, rgb(im))
                 if result:
                     im["regions"].append(result)
+                    im["approved"] = False
                 im["attempted"] = True
 
             batch("Panel detection", detect)
@@ -268,6 +334,10 @@ def run(folder, project, report, device=None):
             return "Use Edit panel to draw the missing panels." if missing else ""
         if missing:
             return "Draw the missing panels to start hole detection."
+        if not any(
+            not im["processed"] and im.get("pending_holes", True) for im in images
+        ):
+            return ""
         instance = opts["mode"] == "Instance"
         if instance:
             from torchvision.models.detection import maskrcnn_resnet50_fpn
@@ -290,7 +360,7 @@ def run(folder, project, report, device=None):
             return model(tensor(tile)[None])[0, 0].sigmoid().cpu().numpy()
 
         def holes(im):
-            if im["processed"]:
+            if im["processed"] or not im.get("pending_holes", True):
                 return
             panel = panel_of(im)
             if instance:
@@ -301,8 +371,62 @@ def run(folder, project, report, device=None):
                     contours((probs >= opts["threshold"]).astype(np.uint8), panel)
                 )
             im["regions"].extend(rs)
-            im["processed"] = True
+            im.update(processed=True, pending_holes=False)
             im["approved"] = False
 
         batch("Hole detection", holes)
+    return ""
+
+
+def run_selected(folder, project, report, options, indices, device=None):
+    """Stage explicit inference separately. Keep unrelated layers and save only on success."""
+    staged = deepcopy(project)
+    panel_only = options["mode"] == "Panel only"
+    selected = [staged["images"][i] for i in indices]
+    for im in selected:
+        if panel_only:
+            im["regions"] = [
+                r for r in im["regions"] if r["region_attributes"]["type"] != "panel"
+            ]
+            im["attempted"] = False
+        else:
+            if panel_of(im) is None:
+                raise ValueError(f"Draw or detect the panel first: {im['filename']}")
+            im["regions"] = [
+                r for r in im["regions"] if r["region_attributes"]["type"] == "panel"
+            ]
+            im.update(processed=False, pending_holes=True)
+    run(
+        folder,
+        dict(staged, images=selected, options=options),
+        report,
+        device,
+        checkpoint=False,
+    )
+    failures = []
+    updated = 0
+    for i, im in zip(indices, selected):
+        if panel_only and panel_of(im) is None:
+            staged["images"][i] = project["images"][i]
+            failures.append(im["filename"])
+            continue
+        validate(im)
+        im["approved"] = False
+        updated += 1
+    if updated:
+        staged["status"] = "In review"
+        if panel_only:
+            staged["options"]["sam"] = options["sam"]
+        else:
+            staged["options"]["threshold"] = options["threshold"]
+            staged["last_holes"] = options
+            if staged["options"]["mode"] in ("Semantic", "Instance"):
+                staged["options"].update(mode=options["mode"], model=options["model"])
+        dump(folder / "before-inference.json", project)
+        dump(folder / "project.json", staged)
+    if failures:
+        return (
+            f"No reliable panel for {len(failures)} image(s). Existing annotations retained. Check: "
+            + ", ".join(failures[:5])
+        )
     return ""

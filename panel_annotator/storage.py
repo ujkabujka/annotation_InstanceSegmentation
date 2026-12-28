@@ -3,6 +3,7 @@
 import getpass
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -165,6 +166,17 @@ def create(home, common, name, source, options):
                 dict(
                     filename=src.name,
                     size=dst.stat().st_size,
+                    sha256=digest(dst),
+                    width=reader.size().width(),
+                    height=reader.size().height(),
+                    rotation=90
+                    if reader.size().width() > reader.size().height()
+                    else 0,
+                    **(
+                        {"pending_holes": True}
+                        if options.get("mode") in ("Semantic", "Instance")
+                        else {}
+                    ),
                     regions=[],
                     approved=False,
                     processed=False,
@@ -173,7 +185,16 @@ def create(home, common, name, source, options):
             )
         dump(folder / "project.json", project)
         if common:
-            reserve(common, project)
+            try:
+                reserve(common, project)
+            except OSError:
+                if common.is_dir():
+                    raise
+                # A share can go offline during the local copy.
+                project["provisional"] = True
+            else:
+                project["destination"] = str(common)
+            dump(folder / "project.json", project)
     except Exception:
         shutil.rmtree(folder)
         raise
@@ -189,39 +210,109 @@ def via(project):
     return result
 
 
-def validate(im):
-    if sum(r["region_attributes"]["type"] == "panel" for r in im["regions"]) != 1:
-        raise ValueError("Draw one panel polygon first.")
+def bind_original(folder, im):
+    """Older projects can establish a baseline only from their existing local copy."""
+    path = folder / "images" / im["filename"]
+    if path.stat().st_size != im["size"]:
+        raise ValueError(f"Original size changed: {path.name}. Restore the original.")
+    actual = digest(path)
+    if im.get("sha256", actual) != actual:
+        raise ValueError(
+            f"Original content changed: {path.name}. Restore the original."
+        )
+    im["sha256"] = actual
+    if "width" not in im:
+        size = QImageReader(str(path)).size()
+        if not size.isValid():
+            raise ValueError(f"Cannot decode {path.name}")
+        im.update(width=size.width(), height=size.height())
+    return actual
+
+
+def validate(im, *, require_panel=True):
+    def number(v):
+        if type(v) not in (float, int) or not math.isfinite(v):
+            raise ValueError("Expected finite numeric coordinates.")
+        return v
+
+    panels = 0
     for r in im["regions"]:
         s = r["shape_attributes"]
-        if not r["region_attributes"]["type"]:
+        label = r["region_attributes"]["type"]
+        if not isinstance(label, str) or not label.strip():
             raise ValueError("Unclassified shape")
+        if label == "panel":
+            panels += 1
+            if s["name"] != "polygon":
+                raise ValueError("Panel must be a polygon.")
         if s["name"] == "polygon":
             x, y = s["all_points_x"], s["all_points_y"]
             if (
-                len(x) < 3
+                not isinstance(x, list)
+                or not isinstance(y, list)
                 or len(x) != len(y)
-                or not sum(x[i - 1] * v - y[i - 1] * x[i] for i, v in enumerate(y))
+                or len(x) < 3
             ):
+                raise ValueError("Polygon needs three or more paired coordinates.")
+            for v in x + y:
+                number(v)
+            if not sum(x[i - 1] * v - y[i - 1] * x[i] for i, v in enumerate(y)):
                 raise ValueError("Polygon has no area.")
-        elif min(s.get("r", 1), s.get("rx", 1), s.get("ry", 1)) <= 0:
-            raise ValueError("Invalid radius.")
+            bounds = min(x), min(y), max(x), max(y)
+        elif s["name"] in ("circle", "ellipse"):
+            cx, cy = number(s.get("cx")), number(s.get("cy"))
+            if s["name"] == "circle":
+                dx = dy = number(s.get("r"))
+            else:
+                rx, ry = number(s.get("rx")), number(s.get("ry"))
+                if min(rx, ry) <= 0:
+                    raise ValueError("Invalid radius.")
+                angle = number(s.get("theta", 0))
+                a, b = math.cos(angle), math.sin(angle)
+                dx, dy = math.hypot(rx * a, ry * b), math.hypot(rx * b, ry * a)
+            if min(dx, dy) <= 0:
+                raise ValueError("Invalid radius.")
+            bounds = cx - dx, cy - dy, cx + dx, cy + dy
+        else:
+            raise ValueError("Unsupported shape")
+        if "width" in im and (
+            min(bounds[:2]) < 0 or bounds[2] > im["width"] or bounds[3] > im["height"]
+        ):
+            raise ValueError("Shape must fit inside image.")
+    if panels > 1 or (require_panel and panels != 1):
+        raise ValueError("Draw one panel polygon first.")
+
+
+def reviewable(im, categories=None):
+    validate(im)
+    if categories is not None:
+        for region in im["regions"]:
+            label = region["region_attributes"]["type"]
+            if label != "panel" and label not in categories:
+                raise ValueError(f"Unknown category: {label}")
+    if im.get("pending_holes") and not im["processed"]:
+        raise ValueError(
+            "Hole detection incomplete. Run pending or explicitly switch to manual review."
+        )
 
 
 def publish(folder, common, project):
     for im in project["images"]:
-        validate(im)
+        reviewable(im, project["categories"])
         if not im["approved"]:
             raise ValueError("Approve every image before finishing.")
+    if project.get("destination") and Path(project["destination"]) != common:
+        raise ValueError(
+            "Reconnect the original project destination: " + project["destination"]
+        )
+    checks = {im["filename"]: bind_original(folder, im) for im in project["images"]}
     remote = reserve(common, project)
     images = remote / "images"
     images.mkdir(exist_ok=True)
-    checks = {}
     for im in project["images"]:
         name = im["filename"]
         src = folder / "images" / name
         dst = images / name
-        checks[name] = digest(src)
         if not dst.exists():
             temp = images / (uuid.uuid4().hex + ".part")
             shutil.copyfile(src, temp)
@@ -277,9 +368,10 @@ def cache_project_models(home, common, options):
         candidate.replace(dest)
         return str(dest)
 
-    if options["mode"] != "Panel only":
+    if options["mode"] != "Panel only" and options.get("model"):
         options["model"] = pin(options["model"])
-    options["sam"] = [options["sam"][0], pin(options["sam"][1])]
+    if options.get("sam"):
+        options["sam"] = [options["sam"][0], pin(options["sam"][1])]
 
 
 def import_via(data, project):
@@ -301,13 +393,19 @@ def import_via(data, project):
         regions = []
         for r in record["regions"]:
             s = r["shape_attributes"]
-            label = str(r["region_attributes"].get("type", "hole"))
+            label = r["region_attributes"].get("type", "hole")
+            if type(label) is int:
+                label = str(label)
+            if not isinstance(label, str) or not label.strip():
+                raise ValueError(f"{im['filename']}: Invalid category")
             if label in ("1", "2", "3"):
                 label = "panel" if label == "3" else "hole"
             if label != "panel" and label not in categories:
                 categories.append(label)
             if s["name"] == "rect":
                 x, y = s["x"], s["y"]
+                if s["width"] <= 0 or s["height"] <= 0:
+                    raise ValueError(f"{im['filename']}: Invalid rectangle")
                 a, b = x + s["width"], y + s["height"]
                 r = region([(x, y), (a, y), (a, b), (x, b)], label)
             elif s["name"] not in ("polygon", "circle", "ellipse") or (
@@ -317,7 +415,10 @@ def import_via(data, project):
             else:
                 r = dict(shape_attributes=s, region_attributes={"type": label})
             regions.append(r)
-        validate({"regions": regions})
+        try:
+            validate(dict(im, regions=regions))
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"{im['filename']}: {exc}") from exc
         updates.append((im, regions))
     if not updates:
         raise ValueError("No image filename and byte-size keys matched.")

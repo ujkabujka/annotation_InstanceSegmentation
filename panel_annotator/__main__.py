@@ -1,5 +1,6 @@
 import sys
 import traceback
+from html import escape
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
@@ -46,6 +47,67 @@ class Task(QThread):
             self.error = str(ex) or type(ex).__name__
 
 
+def sam_choices(window):
+    # Rank by memory budget but allow an explicit override.
+    for size in dict.fromkeys([*window.sizes, "vit_b", "vit_l", "vit_h"]):
+        for family, path in window.available:
+            if family == "Panel/SAM/" + size:
+                warning = "" if size in window.sizes else " (check memory)"
+                yield f"{size}{warning}", [size, str(path)]
+
+
+def model_label(home, path):
+    source = "Local" if path.is_relative_to(home) else "Common"
+    return f"{source} · {path.name}"
+
+
+class RunModel(QDialog):
+    def __init__(self, window, stage, project):
+        super().__init__(window)
+        self.panel = stage == "panel"
+        self.setWindowTitle("Run SAM" if self.panel else "Find holes")
+        self.setMinimumWidth(560)
+        form = QFormLayout(self)
+        form.setSpacing(14)
+        self.model = QComboBox()
+        if self.panel:
+            for label, sam in sam_choices(window):
+                self.model.addItem(
+                    f"{label} · {model_label(window.home, Path(sam[1]))}",
+                    dict(mode="Panel only", sam=sam),
+                )
+        else:
+            for family, path in window.available:
+                mode = {
+                    "Holes/Semantic/UNet": "Semantic",
+                    "Holes/Instance/MaskRCNN": "Instance",
+                }.get(family)
+                if mode:
+                    self.model.addItem(
+                        f"{mode} · {model_label(window.home, path)}",
+                        dict(mode=mode, model=str(path)),
+                    )
+        form.addRow("Checkpoint", self.model)
+        self.scope = QComboBox()
+        self.scope.addItems(
+            ["Current image", f"Whole project ({len(project['images'])} images)"]
+        )
+        form.addRow("Run on", self.scope)
+        form.addRow(QLabel(window.hw))
+        form.addRow(
+            QLabel(
+                "Hole annotations will be preserved."
+                if self.panel
+                else "Requires a panel on each selected image. Panels will be preserved."
+            )
+        )
+        footer = QHBoxLayout()
+        footer.addStretch()
+        button(footer, "Cancel", self.reject)
+        button(footer, "Load and run", self.accept, True)
+        form.addRow(footer)
+
+
 class NewProject(QDialog):
     def __init__(self, window):
         super().__init__(window)
@@ -67,13 +129,12 @@ class NewProject(QDialog):
         self.home = window.home
         self.mode = QComboBox()
         self.mode.addItems(["Manual", "Panel only", "Semantic", "Instance"])
-        form.addRow("Annotation mode", self.mode)
+        form.addRow("Initial processing", self.mode)
+        form.addRow(QLabel("Run models later on any image or the entire project."))
         self.sam = QComboBox()
         self.hole = QComboBox()
-        for size in window.sizes:
-            for family, path in self.available:
-                if family == "Panel/SAM/" + size:
-                    self.sam.addItem(f"{size} · {self.label(path)}", [size, str(path)])
+        for label, sam in sam_choices(window):
+            self.sam.addItem(f"{label} · {self.label(Path(sam[1]))}", sam)
         form.addRow("Panel model", self.sam)
         form.addRow("Hole model", self.hole)
         self.threshold = QDoubleSpinBox()
@@ -98,9 +159,7 @@ class NewProject(QDialog):
         form.addRow(bottom)
 
     def label(self, path):
-        local = path.is_relative_to(self.home)
-        rel = str(path).split("Models")[-1]
-        return ("Local" if local else "Common") + " · " + rel[-36:]
+        return model_label(self.home, path)
 
     def update_mode(self, mode):
         self.hole.clear()
@@ -150,6 +209,7 @@ class Window(QMainWindow):
         self.home = home
         self.config = home / "connection.json"
         self.common = None
+        self.configured = None
         self.available = []
         self.hw = "Checking hardware…"
         self.sizes = []
@@ -193,8 +253,8 @@ class Window(QMainWindow):
         if self.task:
             e.ignore()
         elif isinstance(self.centralWidget(), Editor):
-            self.centralWidget().remember()
-            self.centralWidget().save()
+            if not self.centralWidget().ready():
+                e.ignore()
 
     def manager(self):
         page = QWidget()
@@ -206,10 +266,10 @@ class Window(QMainWindow):
         box.addLayout(head)
         head.addWidget(QLabel("<h1>Local projects</h1>Projects stored on this PC"))
         head.addStretch()
-        button(head, "Common folder…", self.choose)
+        self.choose_button = button(head, "Common folder…", self.choose)
         button(head, "Models", self.catalog)
         button(head, "Refresh", self.refresh)
-        button(head, "＋ New project", self.new, True)
+        self.create_button = button(head, "＋ New project", self.new, True)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search projects")
         self.search.textChanged.connect(self.filter)
@@ -242,7 +302,9 @@ class Window(QMainWindow):
             inspector, "Import VIA 2 JSON…", self.import_annotations
         )
         self.connection = QLabel()
-        self.connection.setTextFormat(Qt.PlainText)
+        self.connection.setTextFormat(Qt.RichText)
+        self.connection.setWordWrap(True)
+        self.connection.linkActivated.connect(self.open_common)
         box.addWidget(self.connection)
         self.entries = []
         for path in sorted(
@@ -272,9 +334,6 @@ class Window(QMainWindow):
         else:
             self.resume.hide()
             self.import_button.hide()
-            self.summary.setText(
-                "Choose a common folder or\ncreate a local project offline."
-            )
         self.status()
 
     def filter(self, text):
@@ -338,17 +397,40 @@ class Window(QMainWindow):
         if i >= 0 and not self.table.isRowHidden(i):
             self.editor(self.entries[i][0])
 
-    def status(self):
-        self.connection.setText(
-            (
-                f"Connected · {self.common}"
-                if self.common
-                else "Offline · Use Common folder… to connect"
+    def open_common(self, *_):
+        if self.configured and not QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(self.configured))
+        ):
+            QMessageBox.warning(
+                self,
+                "Common folder",
+                "Cannot open the saved folder. Reconnect and refresh.",
             )
-            + "    |    "
-            + str(len(self.available))
-            + " checkpoints found    |    "
-            + self.hw
+
+    def status(self):
+        configured = self.configured is not None
+        self.create_button.setEnabled(configured)
+        self.table.setEnabled(configured)
+        self.resume.setEnabled(configured)
+        self.import_button.setEnabled(configured)
+        self.choose_button.setObjectName("" if configured else "primary")
+        self.choose_button.setText(
+            "Change common folder…" if configured else "Set common folder…"
+        )
+        self.choose_button.style().polish(self.choose_button)
+        if not self.entries:
+            self.summary.setText(
+                "Create a new project to begin."
+                if configured
+                else "Set a common folder once.\nThen you can work offline."
+            )
+        if configured:
+            state = "Connected" if self.common else "Offline"
+            label = f'{state} · <a style="color:#19dfee" href="folder">{escape(str(self.configured))}</a>'
+        else:
+            label = "Choose a common folder to start. A local folder also works."
+        self.connection.setText(
+            f"{label}    |    {len(self.available)} checkpoints found    |    {escape(self.hw)}"
         )
 
     def choose(self):
@@ -358,7 +440,7 @@ class Window(QMainWindow):
         if root:
             self.refresh(Path(root))
 
-    def refresh(self, selected=None):
+    def refresh(self, selected=None, then=None):
         def scan(report):
             local = list(db.models(self.home))
             info = inference.hardware()
@@ -383,13 +465,23 @@ class Window(QMainWindow):
 
         def finish(data):
             (self.hw, self.sizes), self.common, self.available, err = data
-            self.status()
+            if self.common:
+                self.configured = self.common
+            elif self.config.exists():
+                try:
+                    self.configured = Path(db.read(self.config)["root"])
+                except (ValueError, KeyError, OSError):
+                    self.configured = None
+            if not isinstance(self.centralWidget(), Editor):
+                self.status()
             if err:
                 QMessageBox.warning(
                     self, "Offline", err + "\nLocal projects remain available."
                 )
             elif selected:
                 self.catalog()
+            if then:
+                then()
 
         self.work("Checking hardware and folders…", scan, finish)
 
@@ -438,6 +530,9 @@ class Window(QMainWindow):
         d.exec()
 
     def new(self):
+        self.refresh(then=self.new_dialog)
+
+    def new_dialog(self):
         d = NewProject(self)
         if d.exec():
             name, src = d.name.text(), Path(d.source.text())
@@ -451,15 +546,38 @@ class Window(QMainWindow):
     def editor(self, folder, start=False):
         p = db.read(folder / "project.json")
 
-        def process():
-            def go(report):
+        for im in p["images"]:
+            im.setdefault(
+                "pending_holes",
+                p["options"]["mode"] in ("Semantic", "Instance")
+                and not im["processed"],
+            )
+            if "sha256" not in im:
                 try:
-                    return inference.run(folder, p, report)
+                    db.bind_original(folder, im)
+                except (OSError, ValueError) as exc:
+                    QMessageBox.warning(self, "Check original", str(exc))
+                    return
+
+        def process(options=None, indices=None):
+            def go(report):
+                if options:
+                    db.cache_project_models(self.home, self.common, options)
+
+                def execute(device=None):
+                    if options:
+                        return inference.run_selected(
+                            folder, p, report, options, indices, device
+                        )
+                    return inference.run(folder, p, report, device)
+
+                try:
+                    return execute()
                 except RuntimeError as ex:
                     if "out of memory" not in str(ex).lower():
                         raise
                 report("GPU memory exhausted · retrying on CPU")
-                return inference.run(folder, p, report, "cpu")
+                return execute("cpu")
 
             def loaded(msg):
                 if msg:
@@ -477,9 +595,77 @@ class Window(QMainWindow):
         ed.back.connect(self.manager)
         ed.process.connect(process)
 
+        def choose_model(stage):
+            dialog = RunModel(self, stage, p)
+            if not dialog.model.count():
+                driver = (
+                    "Panel/SAM/vit_b, vit_l or vit_h"
+                    if stage == "panel"
+                    else "Holes/Semantic/UNet or Holes/Instance/MaskRCNN"
+                )
+                return QMessageBox.warning(
+                    self,
+                    "No supported checkpoint",
+                    f"Place a trusted .pth file under Models/{driver}, or import locally in Projects → Models.",
+                )
+            if not dialog.exec():
+                return
+            indices = (
+                list(range(len(p["images"])))
+                if dialog.scope.currentIndex()
+                else [p["index"]]
+            )
+            targets = [p["images"][i] for i in indices]
+            panel = stage == "panel"
+            if not panel and any(inference.panel_of(im) is None for im in targets):
+                return QMessageBox.warning(
+                    self, "Missing panels", "Run SAM or draw the missing panels first."
+                )
+            existing = sum(
+                any(
+                    (r["region_attributes"]["type"] == "panel") == panel
+                    for r in im["regions"]
+                )
+                for im in targets
+            )
+            if existing or any(im["approved"] for im in targets):
+                layer = "panel" if panel else "hole"
+                message = f"Replace {layer} annotations on {len(indices)} image(s), including manual edits? Successful results require approval again. The previous project is saved to before-inference.json."
+                if (
+                    QMessageBox.question(
+                        self,
+                        "Replace annotations?",
+                        message,
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.No,
+                    )
+                    != QMessageBox.Yes
+                ):
+                    return
+            opts = dialog.model.currentData()
+            opts["threshold"] = p["options"].get("threshold", 0.5)
+            process(opts, indices)
+
+        def change_threshold(value):
+            indices = [i for i, im in enumerate(p["images"]) if im["processed"]]
+            if not indices:
+                p["options"]["threshold"] = value
+                ed.save()
+                return
+            opts = p.get("last_holes", p["options"])
+            if opts["mode"] not in ("Semantic", "Instance"):
+                return
+            process(
+                dict(mode=opts["mode"], model=opts["model"], threshold=value), indices
+            )
+
+        ed.threshold_changed.connect(change_threshold)
+        ed.request.connect(lambda stage: self.refresh(then=lambda: choose_model(stage)))
+
         def finish():
             p["status"] = "Pending transfer"
-            ed.save()
+            if not ed.save():
+                return
             if not self.common:
                 QMessageBox.information(
                     self,
@@ -490,8 +676,9 @@ class Window(QMainWindow):
 
             def ok(_):
                 p["status"] = "Completed"
-                ed.save()
-                self.manager()
+                p["destination"] = str(self.common)
+                if ed.save():
+                    self.manager()
 
             def retry():
                 if "already reserved" in self.last_error:

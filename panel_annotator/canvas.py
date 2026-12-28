@@ -1,7 +1,7 @@
 """Interactive geometry stays in image pixels. View changes never edit it."""
 
 from copy import deepcopy
-from math import degrees, hypot
+from math import cos, degrees, hypot, sin
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QTransform
@@ -67,11 +67,13 @@ class Canvas(QGraphicsView):
         self.loupe = False
         self.cursor_pos = QPointF()
         self.im = None
+        self.cancel()
         self.horizontalScrollBar().valueChanged.connect(self.moved)
         self.verticalScrollBar().valueChanged.connect(self.moved)
 
     def load(self, im, pix):
         self.im = im
+        im.setdefault("rotation", 90 if pix.width() > pix.height() else 0)
         self.scene().clear()
         self.item = self.scene().addPixmap(pix)
         self.setSceneRect(QRectF(pix.rect()))
@@ -81,7 +83,16 @@ class Canvas(QGraphicsView):
         self.cancel()
         self.fit()
 
+    @property
+    def zoom(self):
+        t = self.transform()
+        return hypot(t.m11(), t.m12())
+
+    def orientation(self):
+        return QTransform().rotate(-self.im["rotation"])
+
     def fit(self):
+        self.setTransform(self.orientation())
         self.fitInView(self.sceneRect(), Qt.KeepAspectRatio)
         self.moved.emit()
 
@@ -108,8 +119,7 @@ class Canvas(QGraphicsView):
                 self.cancel()
                 return
         try:
-            if any(r["region_attributes"]["type"] == "panel" for r in rs):
-                validate(trial)
+            validate(trial, require_panel=False)
         except ValueError as e:
             self.notice.emit(str(e))
             self.cancel()
@@ -122,6 +132,8 @@ class Canvas(QGraphicsView):
         self.changed.emit()
 
     def undo(self, redo=False):
+        if self.points:
+            return self.notice.emit("Finish or cancel your polygon first.")
         src, dest = (self.future, self.history) if redo else (self.history, self.future)
         if src:
             dest.append(self.im["regions"])
@@ -137,7 +149,7 @@ class Canvas(QGraphicsView):
         if not self.im or self.hide_all:
             return
         p.setRenderHint(QPainter.Antialiasing)
-        scale = self.transform().m11()
+        scale = self.zoom
         for i, cat, path in self.visible():
             if not rect.intersects(path.boundingRect()):
                 continue
@@ -174,7 +186,7 @@ class Canvas(QGraphicsView):
     def wheelEvent(self, e):
         pos = e.position().toPoint()
         before = self.mapToScene(pos)
-        scale = self.transform().m11()
+        scale = self.zoom
         factor = (
             min(32, max(0.005, scale * (1.25 if e.angleDelta().y() > 0 else 0.8)))
             / scale
@@ -196,7 +208,13 @@ class Canvas(QGraphicsView):
             return
         if e.button() != Qt.LeftButton or not self.sceneRect().contains(q):
             return
-        tol = 6 / self.transform().m11()
+        tol = 6 / self.zoom
+        if (
+            self.tool in ("Polygon", "Circle", "Ellipse")
+            and ("panel" if self.panel else self.category) in self.hidden
+        ):
+            self.notice.emit("Show the active category before drawing.")
+            return
         if self.tool == "Polygon":
             if len(self.points) >= 3 and (self.points[0] - q).manhattanLength() < tol:
                 self.complete()
@@ -284,7 +302,12 @@ class Canvas(QGraphicsView):
         if name == "circle":
             v.update(r=max(1, round(hypot(dx, dy))))
         else:
-            v.update(rx=max(1, abs(dx)), ry=max(1, abs(dy)), theta=0)
+            theta = s.get("theta", 0) if i is not None else 0
+            v.update(
+                rx=max(1, round(abs(dx * cos(theta) + dy * sin(theta)))),
+                ry=max(1, round(abs(dy * cos(theta) - dx * sin(theta)))),
+                theta=theta,
+            )
         return v
 
     def mouseMoveEvent(self, e):
@@ -337,6 +360,8 @@ class Canvas(QGraphicsView):
             self.replace(i, self.shape(q))
 
     def complete(self):
+        if self.points and ("panel" if self.panel else self.category) in self.hidden:
+            return self.notice.emit("Show the active category before finishing.")
         if len(self.points) >= 3:
             r = region(
                 [(round(p.x()), round(p.y())) for p in self.points],
@@ -356,7 +381,10 @@ class Canvas(QGraphicsView):
             self.clip = [self.im["regions"][i] for i in sorted(self.selected)]
 
     def paste(self):
-        if not self.clip or self.panel:
+        if not self.clip or self.panel or self.points:
+            return
+        if any(r["region_attributes"]["type"] in self.hidden for r in self.clip):
+            self.notice.emit("Show copied categories before pasting.")
             return
         bounds = QRectF()
         for r in self.clip:

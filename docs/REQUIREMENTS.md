@@ -1,7 +1,9 @@
 # Workflow requirements
 
-- Windows desktop, English dark theme, 1920 × 1080 primary target. The project manager lists local projects only. The common root is chosen directly from the main window. Repair missing children without overwriting existing weights or project data. Continue locally when disconnected.
+- Windows desktop, English dark theme, 1920 × 1080 primary target. The project manager lists local projects only. Require a common root before first use. Show its clickable path in the manager. Repair missing children without overwriting existing weights or project data. Continue locally when disconnected.
 - Copy one local folder of original JPEG and PNG images per project. Typical batches contain 10–40 photographs up to 8000 × 10000. Reserve unique project names online and check provisional names when reconnecting. Retain local data after publishing.
+- Default to a portrait view and remember counterclockwise quarter turns per image. Preserve original pixel coordinates.
+- Allow explicit SAM and hole detection on one image or the whole project regardless of initial processing. Confirm replacements and preserve the other layer.
 - Offer manual editing and automatic panel plus semantic or instance hole detection. Exclude the lifting attachment. Collect failed panels before starting hole inference. Existing panel edits leave holes intact. Preserve small and irregular holes, allow touching holes and filter initial detections by center.
 - Support unrestricted polygon vertex counts, native circles and ellipses, sticky tools and categories, same-image copying, zoom and optional guided review. Keep the panel locked outside panel editing. Require one panel, classification of all holes and explicit approval per image. Permit zero holes.
 - Transfer original images, combined VIA 2 annotations and a brief correction summary. Retain revisions. Keep training tiles and raw predictions out of the share. Version one assumes administrative access.

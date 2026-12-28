@@ -24,6 +24,6 @@ Uncovered pixels stay zero. A probability of 0.8 with weight 0.75 and 0.4 with w
 
 ## Display transforms
 
-For zoom $z$ and viewport translation $d$, screen point $c=zq+d$ and original point $q=(c-d)/z$. A zoom at cursor $c$ preserves $q$ by choosing $d'=c-z'q$, subject to scroll bounds. Navigator scale is the smaller viewport-to-image dimension ratio, with centered padding subtracted before dividing by that scale. SAM handles its own resize and inverse internally.
+For zoom $z$, viewport translation $d$ and a counterclockwise view rotation $R$ in downward-positive screen coordinates, $c=zRq+d$ and $q=R^T(c-d)/z$. One quarter turn maps $(x,y)$ to $(y,-x)$ before translation. Zoom at cursor $c$ preserves $q$ using $d'=c-z'Rq$, subject to scroll bounds. Landscape images default to one turn. Store the angle modulo 360 per image. Only the view rotates. Use the rotated bounding box for navigator scale and guided review, and invert the view transform for clicks. SAM handles its own resize and inverse internally.
 
 Guided review uses 200% zoom. A viewport width $V$ covers $V/2$ original pixels. Centers advance by 85% of that width with alternating row direction. This review grid is independent of inference tiles.

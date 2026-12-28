@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from .canvas import Canvas
 from .inference import panel_of
-from .storage import dump, validate, via
+from .storage import bind_original, dump, reviewable, via
 
 
 def button(layout, text, slot, primary=False):
@@ -41,16 +41,16 @@ class Navigator(QWidget):
         if not self.c.im:
             return
         p = QPainter(self)
-        size = self.c.sceneRect().size()
-        self.factor = min(self.width() / size.width(), self.height() / size.height())
-        self.delta = QPointF(
-            (self.width() - size.width() * self.factor) / 2,
-            (self.height() - size.height() * self.factor) / 2,
-        )
-        p.translate(self.delta)
-        p.scale(self.factor, self.factor)
+        orientation = self.c.orientation()
+        bounds = orientation.mapRect(self.c.sceneRect())
+        scale = min(self.width() / bounds.width(), self.height() / bounds.height())
+        p.translate(self.width() / 2, self.height() / 2)
+        p.scale(scale, scale)
+        p.translate(-bounds.center())
+        p.setWorldTransform(orientation, True)
+        self.inverse = p.worldTransform().inverted()[0]
         p.drawPixmap(self.c.sceneRect(), self.thumb, QRectF(self.thumb.rect()))
-        p.setPen(QPen(QColor("#00eaff"), 2 / self.factor))
+        p.setPen(QPen(QColor("#00eaff"), 2 / scale))
         p.drawRect(
             self.c.mapToScene(self.c.viewport().rect())
             .boundingRect()
@@ -58,7 +58,8 @@ class Navigator(QWidget):
         )
 
     def mousePressEvent(self, e):
-        self.c.centerOn((e.position() - self.delta) / self.factor)
+        if hasattr(self, "inverse"):
+            self.c.centerOn(self.inverse.map(e.position()))
 
     mouseMoveEvent = mousePressEvent
 
@@ -66,6 +67,8 @@ class Navigator(QWidget):
 class Editor(QWidget):
     back = Signal()
     process = Signal()
+    request = Signal(str)
+    threshold_changed = Signal(float)
     finish = Signal()
 
     def __init__(self, folder, p):
@@ -73,6 +76,7 @@ class Editor(QWidget):
         self.folder, self.p = folder, p
         self.c = c = Canvas()
         self.index = None
+        self.unsaved = False
         base = QVBoxLayout(self)
         top = QHBoxLayout()
         base.addLayout(top)
@@ -90,10 +94,23 @@ class Editor(QWidget):
         ]:
             button(top, name, fn).setToolTip(key)
             QShortcut(key, self, activated=fn)
+        button(top, "↶ 90°", self.rotate_left).setToolTip(
+            "Rotate view counterclockwise (R)"
+        )
+        QShortcut("R", self, activated=self.rotate_left)
+        actions = QHBoxLayout()
+        base.addLayout(actions)
+        for stage, label in [("panel", "Run SAM…"), ("holes", "Find holes…")]:
+            button(actions, label, lambda stage=stage: self.ask_model(stage))
+        button(actions, "Threshold", self.threshold)
         if p["options"]["mode"] != "Manual":
-            if p["options"]["mode"] != "Panel only":
-                button(top, "Threshold", self.threshold)
-            button(top, "Run pending", self.pending)
+            button(actions, "Run pending", self.pending)
+        button(actions, "Review manually", self.manual).setToolTip(
+            "Skip unfinished automatic hole detection on this image"
+        )
+        actions.addStretch()
+        self.retry = button(actions, "Retry save", self.save)
+        self.retry.hide()
         button(top, "Finish project", self.done, True)
         row = QHBoxLayout()
         base.addLayout(row, 1)
@@ -157,29 +174,83 @@ class Editor(QWidget):
         button(foot, "Approve && Next", self.approve, True)
         QShortcut("Ctrl+Return", self, activated=self.approve)
         c.notice.connect(self.info.setText)
-        c.moved.connect(lambda: self.zoom.setText(f"{c.transform().m11() * 100:.0f}%"))
+        c.moved.connect(lambda: self.zoom.setText(f"{c.zoom * 100:.0f}%"))
         c.changed.connect(self.change)
         self.images.currentRowChanged.connect(self.open)
         self.tool("Select")
         self.images.setCurrentRow(p["index"])
 
-    def leave(self):
+    def ready(self):
+        if not self.c.im:
+            return True
+        if self.c.points:
+            self.info.setText("Finish the polygon with Enter or cancel with Esc first.")
+            self.c.setFocus()
+            return False
         self.remember()
+        return self.save()
+
+    def leave(self):
+        if self.ready():
+            self.back.emit()
+
+    def rotate_left(self):
+        if not self.c.im:
+            return
+        im = self.c.im
+        im["rotation"] = (im["rotation"] + 90) % 360
+        im.pop("area", None)
+        im.pop("view", None)
+        self.restore()
         self.save()
-        self.back.emit()
+
+    def ask_model(self, stage):
+        if self.c.im and self.ready():
+            self.request.emit(stage)
+
+    def manual(self):
+        im = self.c.im
+        if not im or not im.get("pending_holes") or im["processed"]:
+            return self.info.setText("No pending hole detection for this image.")
+        if (
+            QMessageBox.question(
+                self,
+                "Manual review",
+                "Skip automatic holes for this image? You must check and approve it manually.",
+            )
+            == QMessageBox.Yes
+        ):
+            im.update(pending_holes=False, approved=False)
+            self.save()
 
     def loupe(self):
         self.c.loupe = not self.c.loupe
         self.c.viewport().update()
 
     def tool(self, n):
-        if self.c.panel and n in ("Circle", "Ellipse"):
-            return
-        self.c.set_tool(n)
+        if self.c.points or (self.c.panel and n in ("Circle", "Ellipse")):
+            self.info.setText(
+                "Finish or cancel your polygon first, or leave panel editing."
+            )
+            n = self.c.tool
+        else:
+            self.c.set_tool(n)
+            if n in ("Polygon", "Circle", "Ellipse"):
+                self.checks["panel" if self.c.panel else self.c.category].setChecked(
+                    True
+                )
         for k, b in self.tools.items():
             b.setChecked(n == k)
 
     def panel(self, on):
+        if self.c.points:
+            self.edit_panel.blockSignals(True)
+            self.edit_panel.setChecked(not on)
+            self.edit_panel.blockSignals(False)
+            self.info.setText("Finish or cancel your polygon first.")
+            return
+        if on:
+            self.checks["panel"].setChecked(True)
         self.c.panel = on
         self.was_missing = panel_of(self.c.im) is None if self.c.im else True
         self.tool("Polygon" if on and panel_of(self.c.im) is None else "Select")
@@ -197,7 +268,8 @@ class Editor(QWidget):
                 self.c.hidden.discard(name)
             else:
                 self.c.hidden.add(name)
-            self.c.cancel()
+            self.c.selected.clear()
+            self.c.viewport().update()
 
         b.toggled.connect(show)
         side.addWidget(b)
@@ -215,6 +287,7 @@ class Editor(QWidget):
 
     def assign(self):
         if self.c.selected and not self.c.panel:
+            self.checks[self.c.category].setChecked(True)
             self.c.commit(
                 [
                     dict(r, region_attributes={"type": self.c.category})
@@ -227,12 +300,16 @@ class Editor(QWidget):
     def remember(self):
         if self.c.im:
             pt = self.c.mapToScene(self.c.viewport().rect().center())
-            self.c.im["view"] = [pt.x(), pt.y(), self.c.transform().m11()]
+            self.c.im["view"] = [pt.x(), pt.y(), self.c.zoom]
 
     def open(self, i):
         if i < 0:
             return
-        self.remember()
+        if self.index is not None and not self.ready():
+            self.images.blockSignals(True)
+            self.images.setCurrentRow(self.index)
+            self.images.blockSignals(False)
+            return
         im = self.p["images"][i]
         pix = QPixmap(str(self.folder / "images" / im["filename"]))
         if pix.isNull():
@@ -257,34 +334,48 @@ class Editor(QWidget):
             return
         if "view" in self.c.im:
             x, y, s = self.c.im["view"]
-            self.c.resetTransform()
+            self.c.setTransform(self.c.orientation())
             self.c.scale(s, s)
             self.c.centerOn(x, y)
         else:
             self.c.fit()
-        self.nav.update()
+        self.c.moved.emit()
         self.area.setText("Guided review")
 
     def change(self):
         if not self.c.panel:
             self.p["locked"] = True
         self.p["status"] = "In review"
-        self.save()
+        if not self.save():
+            return
         if self.c.panel and panel_of(self.c.im) is not None:
             missing = self.was_missing
-            self.edit_panel.setChecked(False)
+            self.was_missing = False
+            if missing:
+                self.edit_panel.setChecked(False)
             if (
                 missing
                 and self.p["options"]["mode"] in ("Semantic", "Instance")
                 and not any(panel_of(i) is None for i in self.p["images"])
-                and any(not i["processed"] for i in self.p["images"])
+                and any(
+                    not i["processed"] and i.get("pending_holes", True)
+                    for i in self.p["images"]
+                )
             ):
                 self.pending()
 
     def save(self):
         if not self.c.im:
             return
-        dump(self.folder / "project.json", self.p)
+        try:
+            dump(self.folder / "project.json", self.p)
+        except (OSError, ValueError) as exc:
+            self.unsaved = True
+            self.retry.show()
+            self.info.setText(f"UNSAVED · {exc}")
+            return False
+        self.retry.hide()
+        self.unsaved = False
         for i, im in enumerate(self.p["images"]):
             prefix = "✓ " if im["approved"] else ("! " if panel_of(im) is None else "")
             self.images.item(i).setText(prefix + im["filename"])
@@ -304,16 +395,24 @@ class Editor(QWidget):
             )
         )
 
+        return True
+
     def approve(self):
+        if not self.c.im:
+            return
         if self.c.points:
             return self.info.setText("Complete the polygon first")
         try:
-            validate(self.c.im)
-        except ValueError as e:
+            reviewable(self.c.im, self.p["categories"])
+            bind_original(self.folder, self.c.im)
+        except (OSError, ValueError) as e:
             return self.info.setText(str(e))
+        prev = self.c.im["approved"], self.p["locked"]
         self.c.im["approved"] = True
         self.p["locked"] = True
-        self.save()
+        if not self.save():
+            self.c.im["approved"], self.p["locked"] = prev
+            return
         if self.index + 1 < self.images.count():
             self.images.setCurrentRow(self.index + 1)
 
@@ -324,29 +423,24 @@ class Editor(QWidget):
         value, ok = QInputDialog.getDouble(
             self,
             "Project threshold",
-            "Recompute hole predictions for all images",
-            opts["threshold"],
+            "Recompute processed images with the last hole model",
+            opts.get("threshold", 0.5),
             0.01,
             0.99,
             2,
         )
-        if ok and value != opts["threshold"]:
-            opts["threshold"] = value
-            for im in self.p["images"]:
-                im["processed"] = False
-                im["regions"] = [
-                    r
-                    for r in im["regions"]
-                    if r["region_attributes"]["type"] == "panel"
-                ]
-            self.pending()
+        if ok and value != opts.get("threshold", 0.5):
+            if self.ready():
+                self.threshold_changed.emit(value)
 
     def pending(self):
-        self.save()
-        self.process.emit()
+        if self.ready():
+            self.process.emit()
 
     def done(self):
-        if self.c.points or not all(i["approved"] for i in self.p["images"]):
+        if not self.ready():
+            return
+        if not all(i["approved"] for i in self.p["images"]):
             return self.info.setText("Approve all images before transfer")
         if (
             QMessageBox.question(
@@ -375,15 +469,19 @@ class Editor(QWidget):
         c = self.c
         if "area" not in c.im:
             return self.guide()
+        transform = c.orientation()
+        bounds = transform.mapRect(c.sceneRect())
+        c.setTransform(transform)
+        c.scale(2, 2)
         w, h = max(1, c.viewport().width() / 2), max(1, c.viewport().height() / 2)
-        nx = max(1, ceil((c.sceneRect().width() - w) / (0.85 * w)) + 1)
-        ny = max(1, ceil((c.sceneRect().height() - h) / (0.85 * h)) + 1)
+        nx = max(1, ceil((bounds.width() - w) / (0.85 * w)) + 1)
+        ny = max(1, ceil((bounds.height() - h) / (0.85 * h)) + 1)
         i = c.im["area"] = max(0, min(nx * ny - 1, c.im["area"] + d))
         y, x = divmod(i, nx)
         if y % 2:
             x = nx - 1 - x
-        c.resetTransform()
-        c.scale(2, 2)
-        c.centerOn(w * (0.5 + 0.85 * x), h * (0.5 + 0.85 * y))
+        center = bounds.topLeft() + QPointF(w * (0.5 + 0.85 * x), h * (0.5 + 0.85 * y))
+        c.centerOn(transform.inverted()[0].map(center))
+        c.moved.emit()
         self.area.setText(f"Area {i + 1} of {nx * ny}")
         self.nav.update()

@@ -8,7 +8,7 @@ digraph Pipeline {
  draw [label="Resolve missing panels\nManual polygon",fillcolor="#694325"]
  tiles [label="Native RGB tiles\n512 × 512"]
  unet [label="U-Net\nBlend → threshold → contours",fillcolor="#393363"]
- mask [label="Mask R-CNN\nMasks → box suppression",fillcolor="#393363"]
+ mask [label="Mask R-CNN\nMatch masks → pixel union",fillcolor="#393363"]
  review [label="Edit and approve\nOriginal pixel coordinates",fillcolor="#114136"]
  final [label="Verified transfer\nImages + VIA + summary"]
  common -> project [label=" reserve and cache when connected"]
@@ -18,5 +18,7 @@ digraph Pipeline {
  tiles -> unet -> review
  tiles -> mask -> review
  project -> review [label=" manual mode"]
+ review -> sam [label=" run SAM",style=dashed,constraint=false]
+ review -> tiles [label=" find holes",style=dashed,constraint=false]
  review -> final
 }

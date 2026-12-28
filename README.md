@@ -7,7 +7,7 @@ A Windows-first PySide6 desktop application for reviewing large panel photograph
 1. Install 64-bit CPython 3.12 or 3.10.6 with the Python launcher and pip. Extract the application to a writable local directory. Use a short path such as `C:\PanelApp`.
 2. For NVIDIA, use [one-click CUDA setup](#one-click-nvidia-setup-on-windows) first. Otherwise double-click **Start.cmd**. It creates a private environment and runs the editor. An offline distribution includes a sibling `wheels` folder. A source checkout downloads dependencies on first run.
 3. For optional CPU inference run **Install-AI-CPU.cmd** once. Reopen **Start.cmd**. For NVIDIA builds follow the CUDA section below. Checkpoints are separate.
-4. Select **Common folder…** on the main screen. Choose or create an empty local folder or select an existing Windows share such as `\\server\Panels`. Pick the root once. The app saves the selection under `%LOCALAPPDATA%\PanelAnnotator` and creates missing subfolders on selection, startup and **Refresh**. Existing contents are preserved.
+4. Select **Set common folder…** on the main screen. Choose or create an empty local folder or select an existing Windows share such as `\\server\Panels`. Pick the root once. The app saves the selection under `%LOCALAPPDATA%\PanelAnnotator` and creates missing subfolders on selection, startup and **Refresh**. Existing contents are preserved. Project controls stay disabled until the first successful setup. Click the saved path to open it in Explorer. Use **Change common folder…** to select a different root. After setup, local work and cached models remain available offline.
 
 ```text
 Common folder/
@@ -69,7 +69,7 @@ This example needs an NVIDIA GPU and a driver compatible with CUDA 12.8. The whe
 
 ## Test SAM without a hole model
 
-Choose **Common folder…** once. For example, choose `D:\PanelShare`, then copy one or more original SAM checkpoints into these auto-created folders. Filenames are examples. The directory determines the architecture.
+Choose **Set common folder…** once. For example, choose `D:\PanelShare`, then copy one or more original SAM checkpoints into these auto-created folders. Filenames are examples. The directory determines the architecture.
 
 | Original SAM weights | Folder under the common root |
 |---|---|
@@ -77,12 +77,22 @@ Choose **Common folder…** once. For example, choose `D:\PanelShare`, then copy
 | `sam_vit_l_0b3195.pth` | `Models/Panel/SAM/vit_l/` |
 | `sam_vit_h_4b8939.pth` | `Models/Panel/SAM/vit_h/` |
 
-Start with ViT-B. **Refresh** updates the catalog. Larger variants require [sufficient free memory](docs/INFERENCE_PIPELINE.md). Choose **New project → Panel only**, select a SAM checkpoint and a folder containing one or two JPG or PNG images, then **Create & start**. Check that the panel outline excludes the lifting attachment. Use **Edit panel** to correct it or draw a missing polygon. This mode never runs hole inference. Use a separate project for later automatic hole detection.
+Start with ViT-B. **Refresh** updates the catalog. The app lists all detected SAM sizes and marks those outside its [memory recommendation](docs/INFERENCE_PIPELINE.md). Choose **New project → Panel only**, select a SAM checkpoint and a folder containing one or two JPG or PNG images, then **Create & start**. Check that the panel outline excludes the lifting attachment. Use **Edit panel** to correct it or draw a missing polygon. **Panel only** skips initial hole detection. You can run it later in the same project.
+
+## Run models during review
+
+**Initial processing** controls what runs when creating a project. Every project, including **Manual**, has both model buttons. Each button rescans the folders.
+
+1. Choose **Run SAM…** to detect a panel while keeping existing holes. Choose **Find holes…** to use U-Net or Mask R-CNN while keeping existing panels. Each target image needs a panel for hole detection.
+2. Select the checkpoint and **Current image** or **Whole project**, then **Load and run**. Confirm before replacing existing annotations. A successful replacement requires fresh approval. A missing SAM result retains the old panel.
+3. If automatic holes are pending, use **Run pending** to resume or **Review manually** to take responsibility for that image. Changing the project threshold reruns processed images with the last hole model. Editing holes or approving an image locks the threshold.
+
+See [known issues and recovery](KNOWN_ISSUES.md) for the local backup and Windows checklist.
 
 ## First project
 
 - Choose **New project**, enter a unique Windows folder name and select one folder of JPG or PNG files. Start with **Manual** to work without weights. Images are copied locally. Connected projects reserve their name. Offline projects check the name at transfer time.
-- For automatic projects, resolve missing panels marked **!** after the first pass. Use **Edit panel**, click vertices around the panel excluding the lifting attachment, then press Enter. Drawing the last missing panel starts pending hole detection. Editing an existing panel preserves the holes.
+- For Semantic and Instance projects, resolve missing panels marked **!** after the first pass. Use **Edit panel**, click vertices around the panel excluding the lifting attachment, then press Enter. Drawing the last missing panel starts pending hole detection. Editing an existing panel preserves the holes.
 - Choose a drawing category and use the vertical toolbar. Press **Approve & Next** after checking each image, including images with zero holes. Any geometry edit resets approval.
 - **Finish project** verifies transfers. Look in `Projects/<name>/current.json` for the current revision with `via_annotations.json` and `summary.json`. Originals are in `images/`. On a connection failure the local copy remains. Reconnect using Refresh, reopen and finish again. Completed projects stay local until explicitly removed.
 - To import VIA 2 select an empty manual project and **Import VIA 2 JSON**. Filenames and file byte counts must match. Rectangles become polygons. Confirm the legacy numeric mapping only if 3 means panel and 1 and 2 both represent holes. Exported types use text. Save VIA also exports drafts locally.
@@ -91,6 +101,7 @@ Start with ViT-B. **Refresh** updates the catalog. Larger variants require [suff
 
 | Action | Input |
 |---|---|
+| Rotate view 90° counterclockwise | R or ↶ 90°. Landscape images start upright with the long edge vertical. Each image remembers its view. Originals, inference and VIA coordinates stay unchanged. |
 | Zoom at pointer, pan, fit, inspect pixels | Wheel, middle drag or Space drag, F, M |
 | Select, circle, ellipse, polygon | V, 1, 2, 3 |
 | Circle or ellipse | Drag outward from center |

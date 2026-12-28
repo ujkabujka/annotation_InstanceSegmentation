@@ -6,7 +6,7 @@ The class boxes list selected state and operations. The second title is the Qt b
 
 ![Manual projects bypass model processing. Automatic projects resolve missing panels before hole inference. Both require approval and verified transfer.](docs/pipeline.svg)
 
-The main window schedules scan, creation, inference and transfer on one background Qt thread at a time. The UI stays disabled while that task runs. The model pass checkpoints after each image. Local state is a per-project JSON file replaced atomically, chosen for small projects of 10–40 images. Image files remain separate. Each project has a UUID and one writer. Run only one app instance against a local project.
+The main window schedules scan, creation, inference and transfer on one background Qt thread at a time. The UI stays disabled while that task runs. The initial model pass checkpoints after each image. RunModel selects a checkpoint and scope for the dashed review paths. Explicit runs stage changes in memory and save a local backup before committing results. View rotation lives in each local image record. Local state is a per-project JSON file replaced atomically, chosen for small projects of 10–40 images. Image files remain separate. Each project has a UUID and one writer. Run only one app instance against a local project.
 
 The share uses exclusive project-directory creation and a reservation marker. Only completed transfers update the revision pointer. Image bytes are compared by SHA-256, and JSON is read back. No shared editing database or project browser is needed. Administrative mode is the default. Share administrators must configure filesystem access independently.
 
