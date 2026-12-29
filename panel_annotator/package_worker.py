@@ -1,0 +1,212 @@
+"""One spawned process per custom model job. Only exchange numeric buffers."""
+
+import importlib
+import io
+import json
+import multiprocessing
+import os
+import sys
+import types
+from contextlib import contextmanager
+
+import numpy as np
+
+
+def load_model(root, cfg, device):
+    import torch
+
+    # Support both "from .layers ..." and existing "from layers ..." scripts.
+    package = types.ModuleType("_panel_model")
+    package.__path__ = [str(root)]
+    sys.modules[package.__name__] = package
+    sys.path.insert(0, str(root))
+    module = importlib.import_module("_panel_model.model")
+    arch = cfg["architecture"]
+    factory = getattr(module, arch.get("factory", "build_model"))
+    model = factory(arch.get("parameters", {}))
+    if not isinstance(model, torch.nn.Module):
+        raise TypeError("build_model must return torch.nn.Module")
+    ck = cfg["checkpoint"]
+    state = torch.load(root / ck["file"], map_location="cpu", weights_only=True)
+    key = ck.get("state_dict_key", "auto")
+    if key == "auto":
+        key = next(
+            (
+                k
+                for k in ("state_dict", "model_state_dict", "model")
+                if isinstance(state.get(k), dict)
+            ),
+            None,
+        )
+    if key:
+        if key not in state:
+            raise ValueError(f"Checkpoint is missing key {key}")
+        state = state[key]
+    prefix = ck.get("remove_prefix", "")
+    if prefix:
+        stripped = {k.removeprefix(prefix): v for k, v in state.items()}
+        if len(stripped) != len(state):
+            raise ValueError("Prefix removal produced duplicate keys")
+        state = stripped
+    model.load_state_dict(state, strict=True)
+    return module, model.eval().to(device)
+
+
+def predict(module, model, cfg, mode, device, image):
+    import torch
+
+    spec = cfg.get("input", {})
+    if hasattr(module, "preprocess"):
+        x = module.preprocess(image, cfg)
+    else:
+        if (
+            spec.get("size", [512, 512]) != [512, 512]
+            or spec.get("color_space", "RGB") != "RGB"
+        ):
+            raise ValueError("Default preprocessing expects 512 × 512 RGB")
+        x = torch.from_numpy(image).permute(2, 0, 1).float()
+        mean = torch.tensor(spec.get("mean", [0] * 3), dtype=torch.float32).reshape(
+            3, 1, 1
+        )
+        std = torch.tensor(spec.get("std", [1] * 3), dtype=torch.float32).reshape(
+            3, 1, 1
+        )
+        scale = float(spec.get("scale", 255))
+        if (
+            not np.isfinite(scale)
+            or scale <= 0
+            or (std <= 0).any()
+            or not torch.isfinite(std).all()
+        ):
+            raise ValueError(
+                "Scale and standard deviations must be finite and positive"
+            )
+        x = (x / scale - mean) / std
+    x = torch.as_tensor(x)
+    if x.ndim == 3:
+        x = x.unsqueeze(0)
+    if x.ndim != 4 or x.shape[0] != 1 or not torch.isfinite(x).all():
+        raise ValueError("Expected finite CHW or 1×C×H×W input")
+    output = model(x.to(device))
+    custom = hasattr(module, "postprocess")
+    if custom:
+        output = module.postprocess(output, cfg)
+    if mode == "Instance":
+        if isinstance(output, (list, tuple)):
+            output = output[0]
+        scores = torch.as_tensor(output["scores"]).float()
+        masks = torch.as_tensor(output["masks"]).float()
+        if masks.ndim == 4 and masks.shape[1] == 1:
+            masks = masks[:, 0]
+        if scores.ndim != 1 or masks.shape != (len(scores), 512, 512):
+            raise ValueError("Expected N scores and N × 512 × 512 masks")
+        result = (scores, masks)
+    else:
+        if not custom:
+            if isinstance(output, dict):
+                output = output["logits"]
+            elif hasattr(output, "logits"):
+                output = output.logits
+        y = torch.as_tensor(output).float()
+        if not torch.isfinite(y).all():
+            raise ValueError("Non-finite semantic output")
+        if not custom:
+            if y.ndim == 2:
+                y = y[None, None]
+            elif y.ndim == 3:
+                y = y[None]
+            if y.ndim != 4 or y.shape[0] != 1:
+                raise ValueError("Expected one semantic output tensor")
+            spec = cfg.get("output", {})
+            if y.shape[-2:] != (512, 512):
+                if not spec.get("resize", False):
+                    raise ValueError(
+                        f"Expected 512 × 512 output, received {tuple(y.shape)}. Enable resize for lower-resolution logits."
+                    )
+                y = torch.nn.functional.interpolate(
+                    y, (512, 512), mode="bilinear", align_corners=False
+                )
+            activation = spec.get("activation", "sigmoid")
+            if activation == "softmax":
+                if y.shape[1] < 2:
+                    raise ValueError("Softmax requires at least two channels")
+                y = y.softmax(1)[:, spec.get("channel", 1)]
+            elif activation == "sigmoid":
+                y = y.sigmoid()
+            elif activation != "none":
+                raise ValueError("Choose sigmoid, softmax or none")
+        if y.shape not in ((512, 512), (1, 512, 512), (1, 1, 512, 512)):
+            raise ValueError(
+                f"Expected one 512 × 512 probability map, received {tuple(y.shape)}"
+            )
+        result = (y.reshape(512, 512),)
+    for value in result:
+        if not torch.isfinite(value).all() or (value < 0).any() or (value > 1).any():
+            raise ValueError("Expected finite probabilities between 0 and 1")
+    return [v.cpu().numpy() for v in result]
+
+
+def worker(conn, root, mode, device):
+    sys.dont_write_bytecode = True
+    os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
+    try:
+        import torch
+
+        device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        if device == "cpu":
+            torch.set_num_threads(min(4, torch.get_num_threads()))
+        cfg = json.loads((root / "config.json").read_text(encoding="utf8"))
+        module, model = load_model(root, cfg, device)
+        with torch.inference_mode():
+            predict(module, model, cfg, mode, device, np.zeros((512, 512, 3), np.uint8))
+            conn.send_bytes(b"OK" + device.encode())
+            while data := conn.recv_bytes():
+                image = np.frombuffer(data, np.uint8).reshape(512, 512, 3).copy()
+                values = predict(module, model, cfg, mode, device, image)
+                buf = io.BytesIO()
+                np.savez(buf, *values)
+                conn.send_bytes(b"OK" + buf.getvalue())
+    except Exception as exc:
+        conn.send_bytes(f"Error in {root.name} · {type(exc).__name__}: {exc}".encode())
+    finally:
+        conn.close()
+
+
+@contextmanager
+def session(root, mode, device):
+    ctx = multiprocessing.get_context("spawn")
+    parent, child = ctx.Pipe()
+    proc = ctx.Process(target=worker, args=(child, root, mode, device))
+    proc.start()
+    child.close()
+
+    def exchange(tile=None):
+        try:
+            if tile is not None:
+                parent.send_bytes(tile.tobytes())
+            if not parent.poll(300):
+                raise RuntimeError("Model worker timed out after five minutes.")
+            message = parent.recv_bytes()
+        except (EOFError, OSError) as exc:
+            raise RuntimeError(
+                "Model worker stopped unexpectedly. Check available memory and dependencies."
+            ) from exc
+        if not message.startswith(b"OK"):
+            raise RuntimeError(message.decode(errors="replace"))
+        if tile is None:
+            return message[2:].decode()
+        with np.load(io.BytesIO(message[2:]), allow_pickle=False) as data:
+            return tuple(data[k] for k in data.files)
+
+    try:
+        yield exchange, exchange()
+    finally:
+        try:
+            parent.send_bytes(b"")
+        except OSError:
+            pass
+        parent.close()
+        proc.join(3)
+        if proc.is_alive():
+            proc.terminate()
+            proc.join()

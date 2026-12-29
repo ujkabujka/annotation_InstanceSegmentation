@@ -2,13 +2,16 @@
 
 ## Current Windows test build
 
+**Custom model packages** are available from Models. Paste or load Python, add helper modules, select a PyTorch or Lightning checkpoint, and configure the input and output. Trust and test each version before annotation. Both semantic and instance packages support current-image and whole-project inference. See the [Windows guide and example U-Net](docs/MODEL_PACKAGES.md).
+
 Every project supports **Run SAM** and **Find holes** on the current image or the entire project. Initial processing remains optional. Discovery refreshes when opening the new project dialog or requesting inference. Memory recommendations no longer hide installed checkpoints. The common path is clickable and first setup is required. Local projects remain usable after disconnection. Each image stores a portrait-first view rotation independently of its original pixels.
 
 This update addresses the eleven findings from the review of `67dac38`. Changes include staged model replacements, approval and save guards, original identity checks, VIA validation, cross-tile instance matching and editor fixes. See [known issues, recovery and the Windows checklist](KNOWN_ISSUES.md), [usage](README.md) and [model contracts](docs/INFERENCE_PIPELINE.md).
 
 ## Evidence
 
-- All 40 tests passed under Linux CPython 3.10.6 and 3.12.14 with Qt offscreen. Ruff lint and formatting checks passed.
+- All 44 tests passed under Linux CPython 3.10.6 and 3.12.14 with Qt offscreen. Ruff lint and formatting checks passed.
+- Package regression tests cover dialog creation, safe discovery, strict checkpoint failure, cached version integrity, offline inference, custom instance masks, hooks and lower-resolution logits. A separate Qt offscreen run exercised Test Model, the trust prompt and the included multi-file U-Net with a generated Lightning-style checkpoint on CPU.
 - Regression checks cover a lone ViT-H checkpoint on a simulated CPU, no hardware recommendation, first setup, mock single-image SAM and whole-project hole runs, rotation, draft protection, failed writes, pending inference, replacement failure, malformed geometry, same-size content changes, a disconnected root, a 350-pixel tile seam and a narrow lifting tab.
 - CPU smoke checks use generated U-Net state and untrained SAM ViT-B and Mask R-CNN networks. These check execution only. No production accuracy measurements.
 - A synthetic 8000 × 10000 image opened and advanced through guided review. A separate legacy VIA annotation example matched 25 image records and 51 regions using its metadata. Source photographs were unavailable for alignment checks.
@@ -18,7 +21,7 @@ This update addresses the eleven findings from the review of `67dac38`. Changes 
 
 ## Next validation
 
-1. Exercise Start.cmd on Windows, including disconnected startup, SMB permissions, DPI scaling, CUDA memory pressure and interrupted transfers.
+1. Verify package creation, trust confirmation and worker startup with a real checkpoint on Windows. Exercise Start.cmd on Windows, including disconnected startup, SMB permissions, DPI scaling, CUDA memory pressure and interrupted transfers.
 2. Match U-Net layers, input preprocessing and outputs to actual weights. Evaluate SAM attachment trimming, small contour fidelity and instance seam duplicates. SegFormer and StarDist have folder discovery only.
 3. Benchmark complete 40-image jobs. Full images and reconstruction buffers must fit in RAM. Processing can resume at saved images but has no mid-image pause. Guided review currently covers the whole image at fixed 200% zoom.
 4. Harden multi-process access, review permissions and support more VIA metadata. The current release assumes one local writer and uses Windows permissions. It exports region types and geometry only.

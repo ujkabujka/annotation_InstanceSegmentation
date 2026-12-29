@@ -9,6 +9,8 @@ digraph Architecture {
  Canvas [label="{Canvas  ·  QGraphicsView|im, tool, clip, history\l|commit()   paste()   undo()\l}",fillcolor="#114136",color="#66dab2"]
  Navigator [label="{Navigator  ·  QWidget|thumb, inverse, c\l|paintEvent()   mousePressEvent()\l}",fillcolor="#114136",color="#66dab2"]
  RunModel [label="{RunModel  ·  QDialog|model, scope, panel\l|accept()   reject()\l}"]
+ CreatePackage [label="{CreatePackage  ·  QDialog|script, helpers, settings\l|load()   confirm()\l}"]
+ Window -> CreatePackage [style=dashed,label=" opens"]
  Window -> RunModel [style=dashed,label=" opens"]
  Window -> NewProject [style=dashed,label=" opens"]
  Window -> Editor [dir=both,arrowtail=diamond,arrowhead=none,label=" 0..1"]

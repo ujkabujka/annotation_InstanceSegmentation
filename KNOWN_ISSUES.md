@@ -6,6 +6,8 @@ The original review covered commit `67dac38`. Start Windows testing with a dispo
 
 | Priority | Limitation | What to do |
 |---|---|---|
+| High | Custom Python runs with your account permissions. A dummy prediction cannot verify safety or accuracy. | Review all files, restrict share writes, and check predictions on real images before approving. |
+| Medium | Each tested version consumes local disk, including copies from failed tests. ONNX and automatic dependency installation are unavailable. | Maintain the Python environment manually and retain the versions used by existing projects. |
 | High | Two processes can overwrite the same local project. | Open a project in one app instance at a time. |
 | High | Historical projects lack a trusted import checksum and may lack a reserved destination path. | Check old local originals and the selected share before opening or publishing. The first upgrade uses the current copy as its baseline. |
 | High | Checkpoint discovery checks file presence. A checkpoint can still require different layers, preprocessing, additional packages or more RAM. | Test the intended checkpoint on one image first. Start with ViT-B on CPU. SegFormer and StarDist have no inference adapter yet. |

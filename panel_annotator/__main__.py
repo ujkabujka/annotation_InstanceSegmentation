@@ -26,9 +26,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import inference
+from . import inference, packages
 from . import storage as db
 from .editor import Editor, button
+from .package_dialog import package_controls
 
 
 class Task(QThread):
@@ -57,6 +58,8 @@ def sam_choices(window):
 
 
 def model_label(home, path):
+    if path.name == "config.json":
+        return f"Tested · {path.parent.name} · {path.parent.parent.name[:8]}"
     source = "Local" if path.is_relative_to(home) else "Common"
     return f"{source} · {path.name}"
 
@@ -80,6 +83,8 @@ class RunModel(QDialog):
             for family, path in window.available:
                 mode = {
                     "Holes/Semantic/UNet": "Semantic",
+                    "Holes/Semantic/Custom": "Semantic",
+                    "Holes/Instance/Custom": "Instance",
                     "Holes/Instance/MaskRCNN": "Instance",
                 }.get(family)
                 if mode:
@@ -167,6 +172,8 @@ class NewProject(QDialog):
             if family in (
                 "Holes/Semantic/UNet",
                 "Holes/Instance/MaskRCNN",
+                "Holes/Instance/Custom",
+                "Holes/Semantic/Custom",
             ) and family.startswith("Holes/" + mode):
                 self.hole.addItem(
                     f"{family.split('/')[-1]} · {self.label(path)}", str(path)
@@ -240,7 +247,17 @@ class Window(QMainWindow):
             task.deleteLater()
             self.last_error = task.error
             if task.error:
-                QMessageBox.warning(self, title, task.error[:1200])
+                error = QMessageBox(self)
+                error.setIcon(QMessageBox.Warning)
+                error.setWindowTitle(title)
+                error.setTextFormat(Qt.PlainText)
+                error.setText(task.error[:650])
+                error.setDetailedText(task.error)
+                copy = error.addButton("Copy details", QMessageBox.ActionRole)
+                error.addButton(QMessageBox.Close)
+                error.exec()
+                if error.clickedButton() is copy:
+                    QApplication.clipboard().setText(task.error)
                 if failed:
                     failed()
             else:
@@ -442,7 +459,7 @@ class Window(QMainWindow):
 
     def refresh(self, selected=None, then=None):
         def scan(report):
-            local = list(db.models(self.home))
+            local = [*db.models(self.home), *packages.tested(self.home)]
             info = inference.hardware()
             try:
                 root = selected or (
@@ -525,6 +542,7 @@ class Window(QMainWindow):
                         lambda _: self.refresh(),
                     )
 
+        package_controls(self, d, box)
         button(box, "Import local checkpoint…", local)
         button(box, "Close", d.accept, True)
         d.exec()
@@ -606,7 +624,12 @@ class Window(QMainWindow):
                 return QMessageBox.warning(
                     self,
                     "No supported checkpoint",
-                    f"Place a trusted .pth file under Models/{driver}, or import locally in Projects → Models.",
+                    f"Place a trusted .pth file under Models/{driver}, or import locally in Projects → Models."
+                    + (
+                        ""
+                        if stage == "panel"
+                        else " For custom packages, use Models → Test Model first."
+                    ),
                 )
             if not dialog.exec():
                 return

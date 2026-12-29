@@ -587,3 +587,178 @@ def test_mask_seam_and_tab():
 
     panel = ai.sam_polygon(Predictor(), np.zeros((1000, 1000, 3), np.uint8))
     assert min(panel["shape_attributes"]["all_points_y"]) == 150
+
+
+def test_package_dialog_and_offline_inference(dirs, app, monkeypatch):
+    from pathlib import Path
+
+    from panel_annotator import packages
+    from panel_annotator.__main__ import RunModel
+    from panel_annotator.package_dialog import CreatePackage
+
+    torch = pytest.importorskip("torch")
+    local, root, src = dirs
+    monkeypatch.setattr(ai, "hardware", lambda: ("CPU", ["vit_b"]))
+    db.setup(root)
+    db.dump(local / "connection.json", {"root": str(root)})
+    win = Window(local)
+    wait(win, app)
+    helper = src / "layers"
+    helper.mkdir()
+    (helper / "block.py").write_text("from torch.nn import Conv2d\n")
+    model = torch.nn.Conv2d(3, 1, 1)
+    model.weight.data.zero_()
+    model.bias.data.fill_(-4)
+    weight = src / "demo.ckpt"
+    torch.save(
+        {
+            "state_dict": {
+                "model." + key: value for key, value in model.state_dict().items()
+            }
+        },
+        weight,
+    )
+    dialog = CreatePackage(win)
+    dialog.name.setText("MyNet")
+    dialog.script.setPlainText("""from .layers.block import Conv2d
+def build_model(config):
+    return Conv2d(3,1,1)
+def preprocess(image, config):
+    import torch
+    return torch.from_numpy(image).permute(2,0,1).float()/255
+def postprocess(output, config):
+    return output.sigmoid()
+""")
+    dialog.helpers.setText(str(src))
+    dialog.weight.setText(str(weight))
+    dialog.settings.setPlainText(
+        dialog.settings.toPlainText().replace(
+            '"remove_prefix": ""', '"remove_prefix": "model."'
+        )
+    )
+    dialog.confirm()
+    source = packages.create(*dialog.args)
+    assert list(packages.discover(root)) == [("Semantic", source)]
+    with pytest.raises(ValueError, match="already exists"):
+        packages.create(*dialog.args)
+    cached = packages.snapshot(local, "Semantic", source)
+    assert not list(packages.tested(local))
+    with pytest.raises(ValueError, match="approval"):
+        packages.verify(local, "Semantic", cached)
+    result = []
+    win.work(
+        "Compatibility",
+        lambda _: packages.test_model(local, "Semantic", cached, "cpu"),
+        result.append,
+    )
+    wait(win, app)
+    assert result == ["cpu"]
+    win.refresh()
+    wait(win, app)
+    new = NewProject(win)
+    new.mode.setCurrentText("Semantic")
+    assert Path(new.hole.currentData()) == cached / "config.json"
+    opts = RunModel(win, "holes", {"images": [{}]}).model.currentData()
+    assert Path(opts["model"]) == cached / "config.json"
+    win.close()
+    root.rename(root.with_name("offline"))
+    folder = db.create(local, None, "Test", src, {"mode": "Manual"})
+    p = db.read(folder / "project.json")
+    p["images"][0]["regions"] = [PANEL]
+    ai.run_selected(folder, p, print, dict(opts, threshold=0.5), [0], "cpu")
+    im = db.read(folder / "project.json")["images"][0]
+    assert im["processed"] and im["regions"] == [PANEL]
+    (cached / "layers" / "block.py").write_text("# changed")
+    with pytest.raises(ValueError, match="changed"):
+        packages.verify(local, "Semantic", cached)
+
+
+def test_package_discovery_and_failed_test(dirs):
+    from panel_annotator import packages
+
+    torch = pytest.importorskip("torch")
+    local, root, src = dirs
+    db.setup(root)
+    weight = src / "bad.pt"
+    torch.save({}, weight)
+    flag = src / "imported"
+    script = f"""from pathlib import Path
+Path({str(flag)!r}).touch()
+import torch
+def build_model(config):
+    return torch.nn.Conv2d(3,1,1)
+"""
+    source = packages.create(
+        root, "Semantic", "Broken", script, weight, dict(architecture={}, checkpoint={})
+    )
+    assert list(packages.discover(root))
+    cached = packages.snapshot(local, "Semantic", source)
+    assert not flag.exists()
+    with pytest.raises(RuntimeError, match="Missing key"):
+        packages.test_model(local, "Semantic", cached, "cpu")
+    assert flag.exists() and not list(packages.tested(local))
+    (source / "model.py").write_text(script + "\n")
+    assert packages.snapshot(local, "Semantic", source) != cached
+
+
+def test_custom_instance(dirs):
+    from panel_annotator import packages
+
+    torch = pytest.importorskip("torch")
+    local, root, src = dirs
+    db.setup(root)
+    weight = src / "instance.pth"
+    torch.save({"model_state_dict": {}}, weight)
+    script = """import torch
+class Model(torch.nn.Module):
+    def forward(self,x):
+        masks=torch.zeros((1,512,512))
+        masks[0,80:100,80:100]=1
+        return {"scores":torch.tensor([0.8]),"masks":masks}
+def build_model(config):
+    return Model()
+"""
+    source = packages.create(
+        root, "Instance", "Masks", script, weight, dict(architecture={}, checkpoint={})
+    )
+    cached = packages.snapshot(local, "Instance", source)
+    packages.test_model(local, "Instance", cached, "cpu")
+    folder = db.create(
+        local,
+        None,
+        "Trial",
+        src,
+        dict(mode="Instance", threshold=0.5, model=str(cached / "config.json")),
+    )
+    p = db.read(folder / "project.json")
+    p["images"][0]["regions"] = [PANEL]
+    ai.run(folder, p, print, "cpu")
+    assert len(p["images"][0]["regions"]) == 5
+
+
+def test_package_output_contract():
+    from types import SimpleNamespace
+
+    from panel_annotator.package_worker import predict
+
+    torch = pytest.importorskip("torch")
+
+    def run(output, settings):
+        return predict(
+            SimpleNamespace(),
+            lambda x: output,
+            {"output": settings},
+            "Semantic",
+            "cpu",
+            np.zeros((512, 512, 3), np.uint8),
+        )[0]
+
+    with pytest.raises(ValueError, match="512"):
+        run(torch.ones(1, 1, 128, 128), {})
+    result = run(
+        SimpleNamespace(logits=torch.zeros(1, 2, 128, 128)),
+        {"activation": "softmax", "resize": True},
+    )
+    assert result.shape == (512, 512) and np.allclose(result, 0.5)
+    with pytest.raises(ValueError, match="probabilities"):
+        run(torch.full((512, 512), 2.0), {"activation": "none"})

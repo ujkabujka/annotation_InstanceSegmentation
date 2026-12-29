@@ -1,0 +1,15 @@
+{
+  "name": "ExampleUNet",
+  "task": "semantic_segmentation",
+  "framework": "pytorch",
+  "architecture": {
+    "script": "model.py",
+    "factory": "build_model",
+    "parameters": {"width": 8}
+  },
+  "checkpoint": {
+    "file": "demo.ckpt",
+    "state_dict_key": "state_dict",
+    "remove_prefix": "model."
+  }
+}

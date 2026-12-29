@@ -1,6 +1,7 @@
 """CPU and CUDA adapters. All geometry leaves this module in original pixels."""
 
 from copy import deepcopy
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -264,19 +265,26 @@ def stitch_masks(candidates):
 
 
 def instance_regions(rgb, panel, model, tensor, threshold):
-    candidates = []
-    for x, y, h, w, tile in tiles(rgb, panel):
+    def detect(tile):
         result = model([tensor(tile)])[0]
         for score, mask in zip(result["scores"], result["masks"]):
-            if score.item() < threshold:
-                continue
-            binary = (mask[0, :h, :w] > 0.5).byte().cpu().numpy()
+            if score.item() >= threshold:
+                yield score.item(), (mask[0] > 0.5).byte().cpu().numpy()
+
+    return merge_instances(rgb, panel, detect)
+
+
+def merge_instances(rgb, panel, detect):
+    candidates = []
+    for x, y, h, w, tile in tiles(rgb, panel):
+        for score, mask in detect(tile):
+            binary = mask[:h, :w]
             a, b, m, n = cv2.boundingRect(binary)
             if not m or not n:
                 continue
             candidates.append(
                 (
-                    score.item(),
+                    score,
                     (x, y, x + w, y + h),
                     (x + a, y + b, x + a + m, y + b + n),
                     binary[b : b + n, a : a + m].copy(),
@@ -339,6 +347,29 @@ def run(folder, project, report, device=None, *, checkpoint=True):
         ):
             return ""
         instance = opts["mode"] == "Instance"
+        if Path(opts["model"]).name == "config.json":
+            from . import packages
+            from .package_worker import session
+
+            root = Path(opts["model"]).parent
+            packages.verify(folder.parent.parent, opts["mode"], root)
+            with session(root, opts["mode"], device) as (infer, _):
+
+                def detect(tile):
+                    scores, masks = infer(tile)
+                    for score, mask in zip(scores, masks):
+                        if score >= opts["threshold"]:
+                            yield float(score), (mask > 0.5).astype(np.uint8)
+
+                def regions(rgb, panel):
+                    if instance:
+                        return merge_instances(rgb, panel, detect)
+                    return semantic_regions(
+                        rgb, panel, lambda tile: infer(tile)[0], opts["threshold"]
+                    )
+
+                batch("Custom hole detection", lambda im: apply_holes(im, rgb, regions))
+            return ""
         if instance:
             from torchvision.models.detection import maskrcnn_resnet50_fpn
 
@@ -359,23 +390,26 @@ def run(folder, project, report, device=None, *, checkpoint=True):
         def predict(tile):
             return model(tensor(tile)[None])[0, 0].sigmoid().cpu().numpy()
 
-        def holes(im):
-            if im["processed"] or not im.get("pending_holes", True):
-                return
-            panel = panel_of(im)
+        def regions(image, panel):
             if instance:
-                rs = instance_regions(rgb(im), panel, model, tensor, opts["threshold"])
-            else:
-                probs = reconstruct(rgb(im), panel, predict)
-                rs = list(
-                    contours((probs >= opts["threshold"]).astype(np.uint8), panel)
-                )
-            im["regions"].extend(rs)
-            im.update(processed=True, pending_holes=False)
-            im["approved"] = False
+                return instance_regions(image, panel, model, tensor, opts["threshold"])
+            return semantic_regions(image, panel, predict, opts["threshold"])
 
-        batch("Hole detection", holes)
+        batch("Hole detection", lambda im: apply_holes(im, rgb, regions))
     return ""
+
+
+def semantic_regions(rgb, panel, predict, threshold):
+    probs = reconstruct(rgb, panel, predict)
+    return list(contours((probs >= threshold).astype(np.uint8), panel))
+
+
+def apply_holes(im, rgb, regions):
+    if im["processed"] or not im.get("pending_holes", True):
+        return
+    rs = regions(rgb(im), panel_of(im))
+    im["regions"].extend(rs)
+    im.update(processed=True, pending_holes=False, approved=False)
 
 
 def run_selected(folder, project, report, options, indices, device=None):

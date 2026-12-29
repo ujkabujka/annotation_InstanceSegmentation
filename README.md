@@ -28,6 +28,12 @@ Common folder/
 
 Use **Models** to open a directory. Place trusted nonempty .pth or .pt state dictionaries in the corresponding folder, then **Refresh**. Use **Import local checkpoint** for a private copy. SegFormer and StarDist are discovery only. [Model contracts](docs/INFERENCE_PIPELINE.md) explain which weights work. Detection alone does not verify compatibility.
 
+## Custom PyTorch and Lightning packages
+
+Choose **Models → Create Model Package** to paste a script, include helper modules, select a `.ckpt`, `.pth` or `.pt` file and configure normalization. Select the saved package and choose **Test Model**. Only trust code you have reviewed. After a successful 512 × 512 test, the cached version is available offline in **Find holes** and **New project**.
+
+Try the [multi-file U-Net example and setup instructions](docs/MODEL_PACKAGES.md). Generate its untrained checkpoint once from the repository root with `.\.venv\Scripts\python.exe .\examples\make_demo.py`. Copy `examples\ExampleUNet` into `Models\Holes\Semantic` under the common folder. Do not use its random predictions as training labels.
+
 ## One-click NVIDIA setup on Windows
 
 1. Install **64-bit CPython 3.10.6** with the Python launcher and an NVIDIA driver. Close Panel Annotator. Use **Install-AI-CUDA.cmd** before the first Start.cmd run so the project uses 3.10.6 even if Python 3.12 is installed.
