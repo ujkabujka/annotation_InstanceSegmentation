@@ -1,7 +1,25 @@
 from math import ceil
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QPixmap, QShortcut
+from PySide6.QtCore import (
+    QObject,
+    QRectF,
+    QSize,
+    Qt,
+    QThreadPool,
+    Signal,
+    Slot,
+)
+from PySide6.QtGui import (
+    QColor,
+    QIcon,
+    QImage,
+    QImageReader,
+    QPainter,
+    QPen,
+    QPixmap,
+    QShortcut,
+    QTransform,
+)
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -12,13 +30,14 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from .canvas import Canvas
 from .inference import panel_of
-from .storage import bind_original, dump, reviewable, via
+from .storage import bind_original, default_rotation, dump, reviewable, via
 
 
 def button(layout, text, slot, primary=False):
@@ -28,6 +47,31 @@ def button(layout, text, slot, primary=False):
         b.setObjectName("primary")
     layout.addWidget(b)
     return b
+
+
+class ThumbnailLoader(QObject):
+    ready = Signal(int, QImage, int)
+
+    def load(self, index, path):
+        def read():
+            reader = QImageReader(str(path))
+            size = reader.size()
+            if size.isValid():
+                reader.setScaledSize(size.scaled(QSize(80, 80), Qt.KeepAspectRatio))
+            self.ready.emit(index, reader.read(), default_rotation(size))
+
+        QThreadPool.globalInstance().start(read)
+
+
+def guide_rect(grid, index):
+    x, y, width, height = grid["bounds"]
+    w, h = grid["tile"]
+    row, col = divmod(index, grid["columns"])
+    if row % 2:
+        col = grid["columns"] - 1 - col
+    return QRectF(
+        x + min(col * w * 0.85, width - w), y + min(row * h * 0.85, height - h), w, h
+    )
 
 
 class Navigator(QWidget):
@@ -50,6 +94,23 @@ class Navigator(QWidget):
         p.setWorldTransform(orientation, True)
         self.inverse = p.worldTransform().inverted()[0]
         p.drawPixmap(self.c.sceneRect(), self.thumb, QRectF(self.thumb.rect()))
+        grid = self.c.im.get("review")
+        if grid:
+            inverse = orientation.inverted()[0]
+            # Once a row is complete the overlapping tiles form a single strip.
+            complete, partial = divmod(grid["visited"], grid["columns"])
+            tint = QColor(50, 220, 140, 65)
+            if complete:
+                last = complete * grid["columns"] - 1
+                strip = guide_rect(grid, 0).united(guide_rect(grid, last))
+                strip.setWidth(grid["bounds"][2])
+                p.fillRect(inverse.mapRect(strip), tint)
+            if partial:
+                first = complete * grid["columns"]
+                strip = guide_rect(grid, first).united(
+                    guide_rect(grid, first + partial - 1)
+                )
+                p.fillRect(inverse.mapRect(strip), tint)
         p.setPen(QPen(QColor("#00eaff"), 2 / scale))
         p.drawRect(
             self.c.mapToScene(self.c.viewport().rect())
@@ -109,13 +170,19 @@ class Editor(QWidget):
             "Skip unfinished automatic hole detection on this image"
         )
         actions.addStretch()
+        button(actions, "Auto portrait", self.auto_portrait).setToolTip(
+            "Restore the clockwise portrait default on this image"
+        )
         self.retry = button(actions, "Retry save", self.save)
         self.retry.hide()
         button(top, "Finish project", self.done, True)
         row = QHBoxLayout()
         base.addLayout(row, 1)
         self.images = QListWidget()
-        self.images.setFixedWidth(186)
+        self.images.setFixedWidth(204)
+        self.images.setIconSize(QSize(42, 54))
+        self.loader = ThumbnailLoader()
+        self.loader.ready.connect(self.thumbnail_ready)
         self.images.addItems([im["filename"] for im in p["images"]])
         row.addWidget(self.images)
         tools = QVBoxLayout()
@@ -137,13 +204,27 @@ class Editor(QWidget):
         tools.addStretch()
         row.addWidget(c, 1)
         side = QVBoxLayout()
-        row.addLayout(side)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFixedWidth(264)
+        sidebar = QWidget()
+        sidebar.setLayout(side)
+        scroll.setWidget(sidebar)
+        row.addWidget(scroll)
         self.nav = Navigator(c)
         button(side, "Navigator   ▾", lambda: self.nav.setVisible(self.nav.isHidden()))
         side.addWidget(self.nav)
         self.area = QLabel()
         side.addWidget(self.area)
-        button(side, "Start guided review", self.guide)
+        self.guide_zoom = QComboBox()
+        for zoom in (1, 2, 4, 8):
+            self.guide_zoom.addItem(f"Review at {zoom * 100}%", zoom)
+        self.guide_zoom.setCurrentIndex(1)
+        side.addWidget(self.guide_zoom)
+        self.panel_scope = QCheckBox("Panel bounds only")
+        side.addWidget(self.panel_scope)
+        self.start_guide = button(side, "Start guided review", self.guide)
+        self.area.setToolTip("Green shows visited areas. Approval is separate.")
         nav = QHBoxLayout()
         side.addLayout(nav)
         for label, key, delta in [("Previous", "B", -1), ("Next area", "N", 1)]:
@@ -160,6 +241,8 @@ class Editor(QWidget):
         side.addWidget(self.cat)
         button(side, "Apply to selection", self.assign)
         button(side, "+ Add category", self.add)
+        self.rename_button = button(side, "Rename category…", self.rename)
+        self.rename_button.setEnabled(False)
         self.checks = {}
         for name in ["panel"] + p["categories"]:
             self.check(side, name)
@@ -179,6 +262,25 @@ class Editor(QWidget):
         self.images.currentRowChanged.connect(self.open)
         self.tool("Select")
         self.images.setCurrentRow(p["index"])
+        self.next_thumbnail(0)
+
+    def next_thumbnail(self, index):
+        if index < self.images.count():
+            im = self.p["images"][index]
+            self.images.item(index).setToolTip(im["filename"])
+            self.loader.load(index, self.folder / "images" / im["filename"])
+
+    @Slot(int, QImage, int)
+    def thumbnail_ready(self, index, image, default):
+        if not image.isNull():
+            self.set_thumbnail(index, QPixmap.fromImage(image), default)
+        self.next_thumbnail(index + 1)
+
+    def set_thumbnail(self, index, pix, default):
+        rotation = self.p["images"][index].get("rotation", default)
+        self.images.item(index).setIcon(
+            QIcon(pix.transformed(QTransform().rotate(-rotation)))
+        )
 
     def ready(self):
         if not self.c.im:
@@ -195,11 +297,21 @@ class Editor(QWidget):
             self.back.emit()
 
     def rotate_left(self):
-        if not self.c.im:
-            return
+        if self.c.im:
+            self.set_rotation((self.c.im["rotation"] + 90) % 360)
+
+    def auto_portrait(self):
+        if self.c.im:
+            self.set_rotation(default_rotation(self.c.sceneRect().size()))
+
+    def set_rotation(self, angle):
         im = self.c.im
-        im["rotation"] = (im["rotation"] + 90) % 360
+        if im["rotation"] == angle:
+            return
+        im["rotation"] = angle
         im.pop("area", None)
+        im.pop("review", None)
+        self.set_thumbnail(self.index, self.nav.thumb, 0)
         im.pop("view", None)
         self.restore()
         self.save()
@@ -256,6 +368,7 @@ class Editor(QWidget):
         self.tool("Polygon" if on and panel_of(self.c.im) is None else "Select")
 
     def category(self, name):
+        self.rename_button.setEnabled(name not in ("hole", "natural"))
         self.c.category = name
         self.checks[name].setChecked(True)
 
@@ -264,6 +377,7 @@ class Editor(QWidget):
         b.setChecked(True)
 
         def show(on):
+            name = b.property("category")
             if on:
                 self.c.hidden.discard(name)
             else:
@@ -271,26 +385,100 @@ class Editor(QWidget):
             self.c.selected.clear()
             self.c.viewport().update()
 
+        b.setProperty("category", name)
         b.toggled.connect(show)
         side.addWidget(b)
         self.checks[name] = b
 
-    def add(self):
-        name, ok = QInputDialog.getText(self, "New category", "Name")
+    def category_name(self, old=""):
+        name, ok = QInputDialog.getText(
+            self,
+            "Rename category" if old else "New category",
+            "Project category name",
+            text=old,
+        )
         name = name.strip()
-        if ok and name and name.casefold() not in [x.casefold() for x in self.checks]:
+        if not ok or name == old:
+            return None
+        if (
+            not name
+            or name in {"1", "2", "3"}
+            or any(
+                name.casefold() == key.casefold() for key in self.checks if key != old
+            )
+        ):
+            self.info.setText("Choose a unique name. VIA reserves 1, 2 and 3.")
+            return None
+        return name
+
+    def add(self):
+        name = self.category_name()
+        if name:
             self.p["categories"].append(name)
             self.check(self.side, name)
             self.cat.addItem(name)
             self.cat.setCurrentText(name)
             self.save()
 
+    def rename(self):
+        old = self.cat.currentText()
+        if old in ("hole", "natural") or not self.ready():
+            return
+        name = self.category_name(old)
+        if not name:
+            return
+        affected = [
+            im
+            for im in self.p["images"]
+            if any(r["region_attributes"]["type"] == old for r in im["regions"])
+        ]
+        if (
+            affected
+            and QMessageBox.question(
+                self,
+                "Rename category",
+                f"Rename across {len(affected)} image(s)? Affected images will require approval again.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            != QMessageBox.Yes
+        ):
+            return
+
+        def rename_regions(regions):
+            for region in regions:
+                attrs = region["region_attributes"]
+                if attrs["type"] == old:
+                    attrs["type"] = name
+
+        for im in affected:
+            rename_regions(im["regions"])
+            im["approved"] = False
+            im["changes"] += 1
+        for records in [*self.c.history, *self.c.future, self.c.clip]:
+            rename_regions(records)
+        self.p["status"] = "In review"
+        index = self.cat.currentIndex()
+        self.p["categories"][index] = name
+        check = self.checks.pop(old)
+        check.setProperty("category", name)
+        self.checks[name] = check
+        self.c.hidden.discard(old)
+        self.cat.setItemText(index, name)
+        self.category(name)
+        self.save()
+
     def assign(self):
         if self.c.selected and not self.c.panel:
             self.checks[self.c.category].setChecked(True)
             self.c.commit(
                 [
-                    dict(r, region_attributes={"type": self.c.category})
+                    dict(
+                        r,
+                        region_attributes=dict(
+                            r["region_attributes"], type=self.c.category
+                        ),
+                    )
                     if i in self.c.selected
                     else r
                     for i, r in enumerate(self.c.im["regions"])
@@ -340,9 +528,16 @@ class Editor(QWidget):
         else:
             self.c.fit()
         self.c.moved.emit()
-        self.area.setText("Guided review")
+        grid = self.c.im.get("review")
+        if grid:
+            self.guide_zoom.setCurrentIndex(self.guide_zoom.findData(grid["zoom"]))
+            self.panel_scope.setChecked(grid["panel"])
+        self.update_area()
 
     def change(self):
+        if self.c.panel and self.c.im.get("review", {}).get("panel"):
+            self.c.im.pop("review", None)
+            self.update_area()
         if not self.c.panel:
             self.p["locked"] = True
         self.p["status"] = "In review"
@@ -423,7 +618,7 @@ class Editor(QWidget):
         value, ok = QInputDialog.getDouble(
             self,
             "Project threshold",
-            "Recompute processed images with the last hole model",
+            "Recompute each processed image with its previous model",
             opts.get("threshold", 0.5),
             0.01,
             0.99,
@@ -461,27 +656,78 @@ class Editor(QWidget):
 
             dump(Path(path), via(self.p))
 
+    def update_area(self):
+        grid = self.c.im.get("review")
+        self.start_guide.setText(
+            "Restart guided review" if grid else "Start guided review"
+        )
+        self.area.setText(
+            f"Area {grid['index'] + 1} of {grid['count']}" if grid else "Guided review"
+        )
+        self.nav.update()
+
     def guide(self):
-        self.c.im["area"] = 0
+        c = self.c
+        if not c.im:
+            return
+        rect = c.sceneRect()
+        if self.panel_scope.isChecked():
+            panel = panel_of(c.im)
+            if panel is None:
+                return self.info.setText("Draw or detect a panel first.")
+            left, top = panel.min(axis=0)
+            right, bottom = panel.max(axis=0)
+            rect = QRectF(
+                float(left),
+                float(top),
+                float(right - left + 1),
+                float(bottom - top + 1),
+            ).intersected(rect)
+        transform = c.orientation()
+        bounds = transform.mapRect(rect)
+        zoom = self.guide_zoom.currentData()
+        c.setTransform(transform)
+        c.scale(zoom, zoom)
+        w = min(bounds.width(), max(1, (c.viewport().width() - 20) / zoom))
+        h = min(bounds.height(), max(1, (c.viewport().height() - 20) / zoom))
+        nx = max(1, ceil((bounds.width() - w) / (0.85 * w)) + 1)
+        ny = max(1, ceil((bounds.height() - h) / (0.85 * h)) + 1)
+        c.im["review"] = dict(
+            bounds=list(bounds.getRect()),
+            tile=[w, h],
+            columns=nx,
+            count=nx * ny,
+            index=0,
+            visited=0,
+            zoom=zoom,
+            panel=self.panel_scope.isChecked(),
+        )
         self.step(0)
 
     def step(self, d):
         c = self.c
-        if "area" not in c.im:
+        if not c.im:
+            return
+        grid = c.im.get("review")
+        if (
+            not grid
+            or grid["zoom"] != self.guide_zoom.currentData()
+            or grid["panel"] != self.panel_scope.isChecked()
+        ):
             return self.guide()
         transform = c.orientation()
-        bounds = transform.mapRect(c.sceneRect())
         c.setTransform(transform)
-        c.scale(2, 2)
-        w, h = max(1, c.viewport().width() / 2), max(1, c.viewport().height() / 2)
-        nx = max(1, ceil((bounds.width() - w) / (0.85 * w)) + 1)
-        ny = max(1, ceil((bounds.height() - h) / (0.85 * h)) + 1)
-        i = c.im["area"] = max(0, min(nx * ny - 1, c.im["area"] + d))
-        y, x = divmod(i, nx)
-        if y % 2:
-            x = nx - 1 - x
-        center = bounds.topLeft() + QPointF(w * (0.5 + 0.85 * x), h * (0.5 + 0.85 * y))
-        c.centerOn(transform.inverted()[0].map(center))
+        zoom = grid["zoom"]
+        c.scale(zoom, zoom)
+        w, h = grid["tile"]
+        if d and (c.viewport().width() < w * zoom or c.viewport().height() < h * zoom):
+            self.guide()
+            return self.info.setText(
+                "Smaller viewport · restarted review to avoid gaps"
+            )
+        index = grid["index"] = max(0, min(grid["count"] - 1, grid["index"] + d))
+        grid["visited"] = max(grid["visited"], index + 1)
+        c.centerOn(transform.inverted()[0].map(guide_rect(grid, index).center()))
         c.moved.emit()
-        self.area.setText(f"Area {i + 1} of {nx * ny}")
-        self.nav.update()
+        self.update_area()
+        self.remember()

@@ -2,12 +2,38 @@
 
 from copy import deepcopy
 from pathlib import Path
+from threading import Event
 
 import cv2
 import numpy as np
 import psutil
 
 from .storage import bind_original, dump, validate
+
+
+class InferenceStopped(Exception):
+    pass
+
+
+class JobControl:
+    def __init__(self, report):
+        self.report = report
+        self.active = Event()
+        self.active.set()
+        self.stopped = Event()
+
+    def stop(self):
+        self.stopped.set()
+        self.active.set()
+
+    def check(self):
+        self.active.wait()
+        if self.stopped.is_set():
+            raise InferenceStopped()
+
+    def __call__(self, text):
+        self.check()
+        self.report(text)
 
 
 def hardware():
@@ -304,11 +330,24 @@ def run(folder, project, report, device=None, *, checkpoint=True):
     images = project["images"]
 
     def batch(stage, process):
+        nonlocal current, tile_number
         for i, im in enumerate(images):
-            report(f"{stage}   {i + 1} / {len(images)}")
+            current = f"{stage}   {i + 1} / {len(images)}"
+            tile_number = 0
+            report(current)
             process(im)
+            if isinstance(report, JobControl):
+                report.check()
             if checkpoint:
                 dump(folder / "project.json", project)
+
+    current = ""
+    tile_number = 0
+
+    def tile_progress():
+        nonlocal tile_number
+        tile_number += 1
+        report(f"{current}   ·   Tile {tile_number}")
 
     def rgb(im):
         bind_original(folder, im)
@@ -331,6 +370,7 @@ def run(folder, project, report, device=None, *, checkpoint=True):
                     return
                 result = sam_polygon(predictor, rgb(im))
                 if result:
+                    im.pop("review", None)
                     im["regions"].append(result)
                     im["approved"] = False
                 im["attempted"] = True
@@ -355,8 +395,12 @@ def run(folder, project, report, device=None, *, checkpoint=True):
             packages.verify(folder.parent.parent, opts["mode"], root)
             with session(root, opts["mode"], device) as (infer, _):
 
+                def custom_predict(tile):
+                    tile_progress()
+                    return infer(tile)
+
                 def detect(tile):
-                    scores, masks = infer(tile)
+                    scores, masks = custom_predict(tile)
                     for score, mask in zip(scores, masks):
                         if score >= opts["threshold"]:
                             yield float(score), (mask > 0.5).astype(np.uint8)
@@ -365,10 +409,16 @@ def run(folder, project, report, device=None, *, checkpoint=True):
                     if instance:
                         return merge_instances(rgb, panel, detect)
                     return semantic_regions(
-                        rgb, panel, lambda tile: infer(tile)[0], opts["threshold"]
+                        rgb,
+                        panel,
+                        lambda tile: custom_predict(tile)[0],
+                        opts["threshold"],
                     )
 
-                batch("Custom hole detection", lambda im: apply_holes(im, rgb, regions))
+                batch(
+                    "Custom hole detection",
+                    lambda im: apply_holes(im, rgb, regions, opts),
+                )
             return ""
         if instance:
             from torchvision.models.detection import maskrcnn_resnet50_fpn
@@ -385,6 +435,7 @@ def run(folder, project, report, device=None, *, checkpoint=True):
         model = load(net, opts["model"], device)
 
         def tensor(tile):
+            tile_progress()
             return torch.from_numpy(tile).permute(2, 0, 1).to(device).float() / 255
 
         def predict(tile):
@@ -395,7 +446,7 @@ def run(folder, project, report, device=None, *, checkpoint=True):
                 return instance_regions(image, panel, model, tensor, opts["threshold"])
             return semantic_regions(image, panel, predict, opts["threshold"])
 
-        batch("Hole detection", lambda im: apply_holes(im, rgb, regions))
+        batch("Hole detection", lambda im: apply_holes(im, rgb, regions, opts))
     return ""
 
 
@@ -404,10 +455,12 @@ def semantic_regions(rgb, panel, predict, threshold):
     return list(contours((probs >= threshold).astype(np.uint8), panel))
 
 
-def apply_holes(im, rgb, regions):
+def apply_holes(im, rgb, regions, opts):
     if im["processed"] or not im.get("pending_holes", True):
         return
     rs = regions(rgb(im), panel_of(im))
+    im.pop("review", None)
+    im["hole_model"] = dict(mode=opts["mode"], model=opts["model"])
     im["regions"].extend(rs)
     im.update(processed=True, pending_holes=False, approved=False)
 
@@ -430,13 +483,21 @@ def run_selected(folder, project, report, options, indices, device=None):
                 r for r in im["regions"] if r["region_attributes"]["type"] == "panel"
             ]
             im.update(processed=False, pending_holes=True)
-    run(
-        folder,
-        dict(staged, images=selected, options=options),
-        report,
-        device,
-        checkpoint=False,
-    )
+    groups = {}
+    use_previous = options.get("reuse_models", False)
+    for im in selected:
+        source = im.get("hole_model", options) if use_previous else options
+        groups.setdefault((source["mode"], source.get("model")), []).append(im)
+    for (mode, model), images in groups.items():
+        run(
+            folder,
+            dict(staged, images=images, options=dict(options, mode=mode, model=model)),
+            report,
+            device,
+            checkpoint=False,
+        )
+    if isinstance(report, JobControl):
+        report.check()
     failures = []
     updated = 0
     for i, im in zip(indices, selected):
@@ -445,6 +506,7 @@ def run_selected(folder, project, report, options, indices, device=None):
             failures.append(im["filename"])
             continue
         validate(im)
+        im.pop("review", None)
         im["approved"] = False
         updated += 1
     if updated:
@@ -453,9 +515,8 @@ def run_selected(folder, project, report, options, indices, device=None):
             staged["options"]["sam"] = options["sam"]
         else:
             staged["options"]["threshold"] = options["threshold"]
-            staged["last_holes"] = options
-            if staged["options"]["mode"] in ("Semantic", "Instance"):
-                staged["options"].update(mode=options["mode"], model=options["model"])
+            if not use_previous:
+                staged["last_holes"] = options
         dump(folder / "before-inference.json", project)
         dump(folder / "project.json", staged)
     if failures:

@@ -100,7 +100,7 @@ Start with ViT-B. **Refresh** updates the catalog. The app lists all detected SA
 
 1. Choose **Run SAM…** to detect a panel while keeping existing holes. Choose **Find holes…** to use U-Net or Mask R-CNN while keeping existing panels. Each target image needs a panel for hole detection.
 2. Select the checkpoint and **Current image** or **Whole project**, then **Load and run**. Confirm before replacing existing annotations. A successful replacement requires fresh approval. A missing SAM result retains the old panel.
-3. If automatic holes are pending, use **Run pending** to resume or **Review manually** to take responsibility for that image. Changing the project threshold reruns processed images with the last hole model. Editing holes or approving an image locks the threshold.
+3. If automatic holes are pending, use **Run pending** to resume or **Review manually** to take responsibility for that image. Changing the project threshold reruns each processed image with its recorded model. Older images without a model record use the last project model. Editing holes or approving an image locks the threshold.
 
 See [known issues and recovery](KNOWN_ISSUES.md) for the local backup and Windows checklist.
 
@@ -110,13 +110,23 @@ See [known issues and recovery](KNOWN_ISSUES.md) for the local backup and Window
 - For Semantic and Instance projects, resolve missing panels marked **!** after the first pass. Use **Edit panel**, click vertices around the panel excluding the lifting attachment, then press Enter. Drawing the last missing panel starts pending hole detection. Editing an existing panel preserves the holes.
 - Choose a drawing category and use the vertical toolbar. Press **Approve & Next** after checking each image, including images with zero holes. Any geometry edit resets approval.
 - **Finish project** verifies transfers. Look in `Projects/<name>/current.json` for the current revision with `via_annotations.json` and `summary.json`. Originals are in `images/`. On a connection failure the local copy remains. Reconnect using Refresh, reopen and finish again. Completed projects stay local until explicitly removed.
-- To import VIA 2 select an empty manual project and **Import VIA 2 JSON**. Filenames and file byte counts must match. Rectangles become polygons. Confirm the legacy numeric mapping only if 3 means panel and 1 and 2 both represent holes. Exported types use text. Save VIA also exports drafts locally.
+- To import VIA 2 select an empty manual project and **Import VIA 2 JSON**. Filenames and file byte counts must match. Rectangles become polygons. Confirm the legacy numeric mapping only if 3 means panel and 1 and 2 both represent holes. Exported types use text. Save VIA also exports drafts locally. Incomplete drafts can be imported, but each image needs one panel before approval. Imported file and region attributes are retained in exported VIA JSON, including the copy published to the common folder. Review those attributes before sharing.
+
+## Review and project management
+
+Search local projects by name and filter by status. The creation dialog estimates the number and size of image copies when you browse or leave the folder field. Allow additional space for models and annotations. A local project lock prevents a second app window from editing or importing into the same project.
+
+Landscape images now open **90° clockwise** by default. Existing saved views keep their angle. Select **Auto portrait** on an older image to apply the new default. Thumbnails, the project preview and navigator follow the saved rotation.
+
+- **Guided review** covers the whole image or the panel bounding box at 100%, 200%, 400% or 800%. Green shading shows visited areas, and cyan outlines the viewport. Use **N** and **B** to step. Returning to an image restores its position. Rotation or new predictions clear the route. A smaller viewport restarts the route if needed to avoid gaps. Approval is always explicit.
+- Select a custom drawing category and choose **Rename category** to update all matching regions. Affected images need fresh approval. The built-in categories stay fixed.
+- **Pause**, **Resume** and **Stop** act at image or tile boundaries. Model loading and the current prediction can take time to finish. Stopping initial inference keeps previously saved images for **Run pending**. Stopping an explicit replacement discards that batch.
 
 ## Editor controls
 
 | Action | Input |
 |---|---|
-| Rotate view 90° counterclockwise | R or ↶ 90°. Landscape images start upright with the long edge vertical. Each image remembers its view. Originals, inference and VIA coordinates stay unchanged. |
+| Rotate view 90° counterclockwise | R or ↶ 90°. **Auto portrait** restores the default orientation. Each image remembers its view. Originals, inference and VIA coordinates stay unchanged. |
 | Zoom at pointer, pan, fit, inspect pixels | Wheel, middle drag or Space drag, F, M |
 | Select, circle, ellipse, polygon | V, 1, 2, 3 |
 | Circle or ellipse | Drag outward from center |

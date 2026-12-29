@@ -436,19 +436,19 @@ def test_rotation_draft_and_save_failure(dirs, app, monkeypatch):
     ed.show()
     app.processEvents()
     c = ed.c
-    assert c.im["rotation"] == 90 and c.transform().m12() < 0
+    assert c.im["rotation"] == 270 and c.transform().m12() > 0
     ed.edit_panel.setChecked(True)
     c.commit([PANEL])
     ed.edit_panel.setChecked(True)
     c.commit([PANEL])
     assert ed.edit_panel.isChecked()
     ed.edit_panel.setChecked(False)
-    for angle in (180, 270, 0, 90, 180):
+    for angle in (0, 90, 180, 270, 0, 90):
         ed.rotate_left()
         assert c.im["rotation"] == angle and c.zoom > 0
         ed.guide()
         assert c.zoom == pytest.approx(2)
-    assert db.read(folder / "project.json")["images"][0]["rotation"] == 180
+    assert db.read(folder / "project.json")["images"][0]["rotation"] == 90
     assert c.im["regions"] == [PANEL]
     ed.tool("Polygon")
     ed.checks["hole"].setChecked(False)
@@ -474,7 +474,7 @@ def test_rotation_draft_and_save_failure(dirs, app, monkeypatch):
     ed.images.setCurrentRow(1)
     assert c.im["rotation"] == 0
     ed.images.setCurrentRow(0)
-    assert c.im["rotation"] == 180 and not ed.unsaved
+    assert c.im["rotation"] == 90 and not ed.unsaved
     c.im["regions"].append(
         dict(
             shape_attributes=dict(
@@ -809,3 +809,181 @@ def test_admin_reference_packages(dirs, mode, name):
     active.mkdir()
     db.dump(active / "config.json", cfg)
     assert list(packages.discover(root)) == [(mode, active)]
+
+
+def test_lock_filter_and_estimate(dirs, app, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    local, root, src = dirs
+    db.setup(root)
+    db.dump(local / "connection.json", {"root": str(root)})
+    folder = db.create(local, None, "Active", src, dict(mode="Manual"))
+    other = db.create(local, None, "Published", src, dict(mode="Manual"))
+    state = db.read(other / "project.json")
+    db.dump(other / "project.json", dict(state, status="Completed"))
+    monkeypatch.setattr(ai, "hardware", lambda: ("CPU", []))
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[1]))
+    first = Window(local)
+    second = Window(local)
+    wait(first, app)
+    wait(second, app)
+    form = NewProject(first)
+    form.source.setText(str(src))
+    form.estimate_images()
+    assert "MiB" in form.estimate.text()
+    first.status_filter.setCurrentText("Completed")
+    assert first.entries[first.table.currentRow()][0] == other
+    first.search.setText("Active")
+    assert first.table.currentRow() == -1
+    first.status_filter.setCurrentIndex(0)
+    assert first.entries[first.table.currentRow()][0] == folder
+    first.open_selected()
+    app.processEvents()
+    second.editor(folder)
+    assert warnings == ["Project unavailable"] and not second.project_lock
+    first.centralWidget().leave()
+    second.editor(folder)
+    app.processEvents()
+    assert second.project_lock[0] == folder
+    second.close()
+    assert not (folder / ".editor.lock").exists()
+    first.close()
+
+
+def test_category_rename_and_review(dirs, app, monkeypatch):
+    from PySide6.QtWidgets import QInputDialog, QMessageBox
+
+    from panel_annotator.editor import Editor
+
+    local, _, src = dirs
+    (src / "second.png").write_bytes((src / "panel.png").read_bytes())
+    folder = db.create(local, None, "Review", src, dict(mode="Manual"))
+    p = db.read(folder / "project.json")
+    p["categories"].append("custom")
+    for im in p["images"]:
+        im.update(
+            regions=[PANEL, ai.region([(44, 44), (60, 44), (50, 50)], "custom")],
+            approved=True,
+        )
+    ed = Editor(folder, p)
+    ed.resize(1300, 900)
+    ed.show()
+    app.processEvents()
+    ed.cat.setCurrentText("custom")
+    monkeypatch.setattr(
+        QInputDialog, "getText", lambda *args, **kwargs: ("new label", True)
+    )
+    monkeypatch.setattr(
+        QMessageBox, "question", lambda *args, **kwargs: QMessageBox.Yes
+    )
+    ed.c.clip = [ed.c.im["regions"][1]]
+    ed.rename()
+    assert ed.c.category == "new label"
+    for im in db.read(folder / "project.json")["images"]:
+        assert (
+            not im["approved"]
+            and im["regions"][1]["region_attributes"]["type"] == "new label"
+        )
+    ed.checks["new label"].setChecked(False)
+    assert "new label" in ed.c.hidden
+    ed.panel_scope.setChecked(True)
+    ed.guide_zoom.setCurrentIndex(2)
+    ed.guide()
+    ed.step(1)
+    assert ed.c.zoom == 4 and ed.c.im["review"]["visited"] == 2
+    ed.images.setCurrentRow(1)
+    ed.images.setCurrentRow(0)
+    assert ed.area.text().startswith("Area 2 of")
+    ed.step(-1)
+    assert ed.c.im["review"]["visited"] == 2
+    ed.rotate_left()
+    assert "review" not in ed.c.im and not ed.images.item(0).icon().isNull()
+    ed.auto_portrait()
+    assert db.read(folder / "project.json")["images"][0]["rotation"] == 270
+    ed.close()
+
+
+def test_stop_and_mixed_thresholds(dirs, monkeypatch):
+    local, _, src = dirs
+    (src / "second.png").write_bytes((src / "panel.png").read_bytes())
+    folder = db.create(local, None, "Mix", src, dict(mode="Manual"))
+    p = db.read(folder / "project.json")
+    for im, mode in zip(p["images"], ["Semantic", "Instance"]):
+        im.update(
+            regions=[PANEL],
+            processed=True,
+            hole_model=dict(mode=mode, model=mode + ".pth"),
+            review={"index": 1},
+        )
+    db.dump(folder / "project.json", p)
+    opts = dict(mode="Semantic", model="fallback", reuse_models=True, threshold=0.73)
+    seen = []
+    control = ai.JobControl(lambda _: None)
+
+    def simulate(folder, part, report, *args, **kwargs):
+        seen.append(part["options"]["model"])
+        for im in part["images"]:
+            im.update(processed=True, pending_holes=False)
+        if len(seen) == 1:
+            control.stop()
+        report("tile")
+
+    monkeypatch.setattr(ai, "run", simulate)
+    with pytest.raises(ai.InferenceStopped):
+        ai.run_selected(folder, p, control, opts, [0, 1])
+    assert db.read(folder / "project.json") == p
+    ai.run_selected(folder, p, print, opts, [0, 1])
+    assert seen[1:] == ["Semantic.pth", "Instance.pth"]
+    saved = db.read(folder / "project.json")
+    assert saved["options"]["threshold"] == 0.73
+    assert all("review" not in im for im in saved["images"])
+
+
+def test_inference_controls(dirs, app, monkeypatch):
+    from threading import Event
+
+    from panel_annotator.__main__ import InferenceDialog
+
+    local, _, _ = dirs
+    monkeypatch.setattr(ai, "hardware", lambda: ("CPU", []))
+    win = Window(local)
+    wait(win, app)
+    gate = Event()
+    result = []
+
+    def process(report):
+        gate.wait(5)
+        report("Tile")
+        return "Completed"
+
+    win.work("Test", process, result.append, interruptible=True)
+    assert isinstance(win.busy, InferenceDialog)
+    win.busy.pause_button.click()
+    gate.set()
+    assert not win.task.control.active.is_set()
+    win.busy.stop_button.click()
+    wait(win, app)
+    assert result[0].startswith("Stopped")
+    win.close()
+
+
+def test_via_draft_metadata(dirs):
+    local, _, src = dirs
+    folder = db.create(local, None, "Draft", src, dict(mode="Manual"))
+    p = db.read(folder / "project.json")
+    data = db.via(p)
+    record = next(iter(data.values()))
+    record["file_attributes"] = {"batch": "Test"}
+    record["regions"] = [
+        dict(
+            shape_attributes=dict(name="rect", x=12, y=13, width=4, height=7),
+            region_attributes=dict(type="hole", note="check"),
+        )
+    ]
+    db.import_via(data, p)
+    result = next(iter(db.via(p).values()))
+    assert result["file_attributes"] == {"batch": "Test"}
+    assert result["regions"][0]["region_attributes"]["note"] == "check"
+    with pytest.raises(ValueError, match="panel"):
+        db.reviewable(p["images"][0])

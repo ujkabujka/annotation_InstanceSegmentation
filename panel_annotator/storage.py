@@ -126,6 +126,11 @@ def import_model(source, family, home=HOME):
     return dest
 
 
+def default_rotation(size):
+    """Angles are stored counterclockwise. Turn landscape images clockwise."""
+    return 270 if size.width() > size.height() else 0
+
+
 def files(folder):
     return sorted(
         p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_TYPES
@@ -210,9 +215,7 @@ def create(home, common, name, source, options):
                     sha256=digest(dst),
                     width=reader.size().width(),
                     height=reader.size().height(),
-                    rotation=90
-                    if reader.size().width() > reader.size().height()
-                    else 0,
+                    rotation=default_rotation(reader.size()),
                     **(
                         {"pending_holes": True}
                         if options.get("mode") in ("Semantic", "Instance")
@@ -247,7 +250,7 @@ def via(project):
     for im in project["images"]:
         key = im["filename"] + str(im["size"])
         result[key] = {k: im[k] for k in ("filename", "size", "regions")}
-        result[key]["file_attributes"] = {}
+        result[key]["file_attributes"] = im.get("file_attributes", {})
     return result
 
 
@@ -431,10 +434,14 @@ def import_via(data, project):
                 "Import into an empty manual project to preserve existing work."
             )
         record = records[key]
+        file_attributes = record.get("file_attributes", {})
+        if not isinstance(file_attributes, dict):
+            raise ValueError(f"{im['filename']}: Invalid file attributes")
         regions = []
         for r in record["regions"]:
             s = r["shape_attributes"]
-            label = r["region_attributes"].get("type", "hole")
+            attributes = r["region_attributes"]
+            label = attributes.get("type", "hole")
             if type(label) is int:
                 label = str(label)
             if not isinstance(label, str) or not label.strip():
@@ -454,16 +461,23 @@ def import_via(data, project):
             ):
                 raise ValueError("Unsupported region shape")
             else:
-                r = dict(shape_attributes=s, region_attributes={"type": label})
+                r = dict(shape_attributes=s)
+            r["region_attributes"] = dict(attributes, type=label)
             regions.append(r)
         try:
-            validate(dict(im, regions=regions))
+            validate(dict(im, regions=regions), require_panel=False)
+            json.dumps([file_attributes, regions], allow_nan=False)
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"{im['filename']}: {exc}") from exc
-        updates.append((im, regions))
+        updates.append((im, regions, file_attributes))
     if not updates:
         raise ValueError("No image filename and byte-size keys matched.")
-    for im, regions in updates:
-        im.update(regions=regions, approved=False, processed=True)
+    for im, regions, file_attributes in updates:
+        im.update(
+            regions=regions,
+            file_attributes=file_attributes,
+            approved=False,
+            processed=True,
+        )
     project.update(locked=True, categories=categories, status="In review")
     return len(updates)

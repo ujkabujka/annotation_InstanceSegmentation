@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPolygonF, QTran
 from PySide6.QtWidgets import QGraphicsScene, QGraphicsView
 
 from .inference import region
-from .storage import validate
+from .storage import default_rotation, validate
 
 COLORS = {"panel": "#21dcfc", "hole": "#49e6a8", "natural": "#ffb84a"}
 
@@ -73,7 +73,7 @@ class Canvas(QGraphicsView):
 
     def load(self, im, pix):
         self.im = im
-        im.setdefault("rotation", 90 if pix.width() > pix.height() else 0)
+        im.setdefault("rotation", default_rotation(pix.size()))
         self.scene().clear()
         self.item = self.scene().addPixmap(pix)
         self.setSceneRect(QRectF(pix.rect()))

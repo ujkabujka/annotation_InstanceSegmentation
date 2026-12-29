@@ -1,10 +1,11 @@
+import shutil
 import sys
 import traceback
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QImageReader, QPixmap
+from PySide6.QtCore import QLockFile, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtGui import QDesktopServices, QImageReader, QPixmap, QTransform
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QProgressDialog,
     QTableWidget,
     QTableWidgetItem,
@@ -32,17 +34,56 @@ from .editor import Editor, button
 from .package_dialog import package_controls
 
 
+class InferenceDialog(QDialog):
+    def __init__(self, parent, title, control):
+        super().__init__(parent)
+        self.control = control
+        layout = QVBoxLayout(self)
+        self.message = QLabel(title)
+        layout.addWidget(self.message)
+        progress = QProgressBar()
+        progress.setRange(0, 0)
+        layout.addWidget(progress)
+        actions = QHBoxLayout()
+        layout.addLayout(actions)
+        self.pause_button = button(actions, "Pause", self.toggle)
+        self.stop_button = button(actions, "Stop", self.reject)
+
+    def setLabelText(self, text):
+        if self.control.active.is_set() and not self.control.stopped.is_set():
+            self.message.setText(text)
+
+    def toggle(self):
+        if self.control.active.is_set():
+            self.control.active.clear()
+            self.pause_button.setText("Resume")
+            self.message.setText("Pausing at the next image or tile boundary…")
+        else:
+            self.control.active.set()
+            self.pause_button.setText("Pause")
+            self.message.setText("Resuming…")
+
+    def reject(self):
+        self.control.stop()
+        self.message.setText("Stopping after the current operation…")
+        self.pause_button.setEnabled(False)
+        self.stop_button.setEnabled(False)
+
+
 class Task(QThread):
     report = Signal(str)
 
-    def __init__(self, fn):
+    def __init__(self, fn, interruptible=False):
         super().__init__()
         self.fn = fn
+        self.control = inference.JobControl(self.report.emit) if interruptible else None
         self.error = None
 
     def run(self):
         try:
-            self.result = self.fn(self.report.emit)
+            self.result = self.fn(self.control or self.report.emit)
+        except inference.InferenceStopped:
+            self.result = "Stopped. Completed automatic images were saved. Any unfinished replacement batch was discarded."
         except Exception as ex:
             traceback.print_exc()
             self.error = str(ex) or type(ex).__name__
@@ -127,9 +168,11 @@ class NewProject(QDialog):
         browse.addWidget(self.source)
         button(browse, "Browse…", self.browse)
         form.addRow("Image folder", browse)
-        form.addRow(
-            QLabel("JPG and PNG files will be copied to local project storage.")
+        self.estimate = QLabel(
+            "JPG and PNG files will be copied to local project storage."
         )
+        form.addRow(self.estimate)
+        self.source.editingFinished.connect(self.estimate_images)
         self.available = window.available
         self.home = window.home
         self.mode = QComboBox()
@@ -186,6 +229,26 @@ class NewProject(QDialog):
         path = QFileDialog.getExistingDirectory(self, "Select one image folder")
         if path:
             self.source.setText(path)
+            self.estimate_images()
+
+    def estimate_images(self):
+        path = Path(self.source.text())
+        if not self.source.text().strip():
+            self.estimate.setText("Select an image folder.")
+            return
+        try:
+            files = db.files(path)
+            size = sum(f.stat().st_size for f in files)
+            free = shutil.disk_usage(
+                self.home if self.home.exists() else self.home.parent
+            ).free
+        except OSError:
+            self.estimate.setText("Cannot read folder or check available storage.")
+            return
+        self.estimate.setText(
+            f"{len(files)} images  ·  {size / 2**20:.1f} MiB to copy  ·  {free / 2**30:.1f} GiB free locally"
+            + ("  ·  Insufficient space" if size > free else "")
+        )
 
     def confirm(self):
         mode = self.mode.currentText()
@@ -221,26 +284,30 @@ class Window(QMainWindow):
         self.hw = "Checking hardware…"
         self.sizes = []
         self.task = None
+        self.project_lock = None
         self.setWindowTitle("Panel Annotator")
         self.resize(1360, 820)
         self.manager()
         QTimer.singleShot(0, self.refresh)
 
-    def work(self, title, fn, done, failed=None):
+    def work(self, title, fn, done, failed=None, *, interruptible=False):
         if self.task:
             return
-        self.busy = QProgressDialog(title, "", 0, 0, self)
-        self.busy.setCancelButton(None)
+        task = self.task = Task(fn, interruptible)
+        if task.control:
+            self.busy = InferenceDialog(self, title, task.control)
+        else:
+            self.busy = QProgressDialog(title, "", 0, 0, self)
+            self.busy.setCancelButton(None)
         self.busy.setWindowTitle("Panel Annotator")
         self.busy.setWindowModality(Qt.ApplicationModal)
         self.busy.setMinimumWidth(440)
         self.busy.show()
         self.centralWidget().setEnabled(False)
-        task = self.task = Task(fn)
         task.report.connect(self.busy.setLabelText)
 
         def stop():
-            self.busy.close()
+            self.busy.hide()
             self.busy.deleteLater()
             self.centralWidget().setEnabled(True)
             self.task = None
@@ -266,14 +333,38 @@ class Window(QMainWindow):
         task.finished.connect(stop)
         task.start()
 
+    def lock_project(self, folder):
+        if self.project_lock:
+            return self.project_lock[0] == folder
+        lock = QLockFile(str(folder / ".editor.lock"))
+        lock.setStaleLockTime(0)
+        if not lock.tryLock(0):
+            QMessageBox.warning(
+                self,
+                "Project unavailable",
+                "Another window may have this project open. Close it or check write permissions before retrying.",
+            )
+            return False
+        self.project_lock = (folder, lock)
+        return True
+
+    def unlock_project(self):
+        if self.project_lock:
+            self.project_lock[1].unlock()
+            self.project_lock = None
+
     def closeEvent(self, e):
-        if self.task:
+        if self.task or (
+            isinstance(self.centralWidget(), Editor)
+            and not self.centralWidget().ready()
+        ):
             e.ignore()
-        elif isinstance(self.centralWidget(), Editor):
-            if not self.centralWidget().ready():
-                e.ignore()
+            return
+        self.unlock_project()
+        super().closeEvent(e)
 
     def manager(self):
+        self.unlock_project()
         page = QWidget()
         self.setCentralWidget(page)
         box = QVBoxLayout(page)
@@ -290,7 +381,15 @@ class Window(QMainWindow):
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search projects")
         self.search.textChanged.connect(self.filter)
-        box.addWidget(self.search)
+        filters = QHBoxLayout()
+        filters.addWidget(self.search, 1)
+        self.status_filter = QComboBox()
+        self.status_filter.addItems(
+            ["All statuses", "In review", "Pending transfer", "Completed"]
+        )
+        self.status_filter.currentIndexChanged.connect(self.filter)
+        filters.addWidget(self.status_filter)
+        box.addLayout(filters)
         row = QHBoxLayout()
         box.addLayout(row, 1)
         self.table = t = QTableWidget(0, 4)
@@ -353,17 +452,40 @@ class Window(QMainWindow):
             self.import_button.hide()
         self.status()
 
-    def filter(self, text):
+    def filter(self, *_):
+        text = self.search.text().casefold()
+        status = self.status_filter.currentText()
+        shown = []
         for i, (_, p) in enumerate(self.entries):
-            self.table.setRowHidden(i, text.casefold() not in p["name"].casefold())
+            match = text in p["name"].casefold() and (
+                not self.status_filter.currentIndex() or status == p["status"]
+            )
+            self.table.setRowHidden(i, not match)
+            if match:
+                shown.append(i)
+        if shown and self.table.currentRow() not in shown:
+            self.table.selectRow(shown[0])
+        if not shown:
+            self.table.setCurrentCell(-1, -1)
+            self.preview.clear()
+            self.summary.setText("No matching projects")
+        self.resume.setVisible(bool(shown))
+        self.import_button.setVisible(bool(shown))
 
     def select(self, i, *args):
         if i < 0:
             return
         folder, p = self.entries[i]
-        r = QImageReader(str(folder / "images" / p["images"][p["index"]]["filename"]))
-        r.setScaledSize(r.size().scaled(self.preview.size(), Qt.KeepAspectRatio))
-        self.preview.setPixmap(QPixmap.fromImage(r.read()))
+        im = p["images"][p["index"]]
+        r = QImageReader(str(folder / "images" / im["filename"]))
+        rotation = im.get("rotation", db.default_rotation(r.size()))
+        size = self.preview.size()
+        if rotation % 180:
+            size.transpose()
+        r.setScaledSize(r.size().scaled(size, Qt.KeepAspectRatio))
+        self.preview.setPixmap(
+            QPixmap.fromImage(r.read()).transformed(QTransform().rotate(-rotation))
+        )
         self.summary.setText(
             p["name"]
             + "\n"
@@ -399,10 +521,14 @@ class Window(QMainWindow):
             != QMessageBox.Yes
         ):
             return
+        if not self.lock_project(folder):
+            return
         try:
+            p = db.read(folder / "project.json")
             count = db.import_via(db.read(Path(filename)), p)
             db.dump(folder / "project.json", p)
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as ex:
+            self.unlock_project()
             return QMessageBox.warning(self, "Import failed", str(ex))
         QMessageBox.information(
             self, "Import complete", f"{count} matching images imported for review."
@@ -562,7 +688,13 @@ class Window(QMainWindow):
             )
 
     def editor(self, folder, start=False):
-        p = db.read(folder / "project.json")
+        if not self.lock_project(folder):
+            return
+        try:
+            p = db.read(folder / "project.json")
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot open project", str(exc))
+            return self.manager()
 
         for im in p["images"]:
             im.setdefault(
@@ -575,7 +707,7 @@ class Window(QMainWindow):
                     db.bind_original(folder, im)
                 except (OSError, ValueError) as exc:
                     QMessageBox.warning(self, "Check original", str(exc))
-                    return
+                    return self.manager()
 
         def process(options=None, indices=None):
             def go(report):
@@ -603,7 +735,11 @@ class Window(QMainWindow):
                 self.editor(folder)
 
             self.work(
-                "Loading trusted models…", go, loaded, lambda: self.editor(folder)
+                "Loading trusted models…",
+                go,
+                loaded,
+                lambda: self.editor(folder),
+                interruptible=True,
             )
 
         if start:
@@ -679,7 +815,13 @@ class Window(QMainWindow):
             if opts["mode"] not in ("Semantic", "Instance"):
                 return
             process(
-                dict(mode=opts["mode"], model=opts["model"], threshold=value), indices
+                dict(
+                    mode=opts["mode"],
+                    model=opts["model"],
+                    threshold=value,
+                    reuse_models=True,
+                ),
+                indices,
             )
 
         ed.threshold_changed.connect(change_threshold)

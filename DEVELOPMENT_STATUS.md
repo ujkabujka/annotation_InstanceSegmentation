@@ -2,6 +2,8 @@
 
 ## Current Windows test build
 
+Landscape views default to clockwise rotation. **Auto portrait** resets a saved view. Added local writer locks, status filtering, image size estimates, rotated thumbnails, custom category renaming, configurable guided review with navigator coverage, inference pause and stop, and per-image model selection during threshold changes.
+
 Common folder setup now creates and repairs [administrator reference folders](docs/MODEL_PACKAGES.md#administrator-reference-folders) for semantic U-Net and instance Mask R-CNN. They are outside model discovery and contain empty checkpoint placeholders.
 
 **Custom model packages** are available from Models. Paste or load Python, add helper modules, select a PyTorch or Lightning checkpoint, and configure the input and output. Trust and test each version before annotation. Both semantic and instance packages support current-image and whole-project inference. See the [Windows guide and example U-Net](docs/MODEL_PACKAGES.md).
@@ -12,7 +14,9 @@ This update addresses the eleven findings from the review of `67dac38`. Changes 
 
 ## Evidence
 
-- All 46 tests passed under Linux CPython 3.10.6 and 3.12.14 with Qt offscreen. Ruff lint and formatting checks passed.
+- All 51 tests passed under Linux CPython 3.10.6 and 3.12.14 with Qt offscreen. Ruff lint and formatting checks passed.
+- A separate CPU test stopped automatic inference on image two and verified that resuming retained the completed first image.
+- A synthetic 10000 × 8000 landscape JPEG opened clockwise with a thumbnail. At each of the four zoom levels, the first two areas, row transition and final guided review area fit the viewport.
 - Setup checks cover missing examples, file repair, preservation of edits and exclusion from discovery. Separate CPU smoke tests used generated weights in deployment copies of both templates. Windows share permissions and real trained weights remain unverified.
 - Package regression tests cover dialog creation, safe discovery, strict checkpoint failure, cached version integrity, offline inference, custom instance masks, hooks and lower-resolution logits. A separate Qt offscreen run exercised Test Model, the trust prompt and the included multi-file U-Net with a generated Lightning-style checkpoint on CPU.
 - Regression checks cover a lone ViT-H checkpoint on a simulated CPU, no hardware recommendation, first setup, mock single-image SAM and whole-project hole runs, rotation, draft protection, failed writes, pending inference, replacement failure, malformed geometry, same-size content changes, a disconnected root, a 350-pixel tile seam and a narrow lifting tab.
@@ -26,5 +30,5 @@ This update addresses the eleven findings from the review of `67dac38`. Changes 
 
 1. Verify package creation, trust confirmation and worker startup with a real checkpoint on Windows. Exercise Start.cmd on Windows, including disconnected startup, SMB permissions, DPI scaling, CUDA memory pressure and interrupted transfers.
 2. Match U-Net layers, input preprocessing and outputs to actual weights. Evaluate SAM attachment trimming, small contour fidelity and instance seam duplicates. SegFormer and StarDist have folder discovery only.
-3. Benchmark complete 40-image jobs. Full images and reconstruction buffers must fit in RAM. Processing can resume at saved images but has no mid-image pause. Guided review currently covers the whole image at fixed 200% zoom.
-4. Harden multi-process access, review permissions and support more VIA metadata. The current release assumes one local writer and uses Windows permissions. It exports region types and geometry only.
+3. Benchmark complete 40-image jobs. Full images and reconstruction buffers must fit in RAM. Check pause latency, thumbnail decoding and guided coverage on the target machines.
+4. Check project locking across Windows processes, review permissions and support more VIA metadata. The current release uses Windows permissions. VIA export preserves imported file and region attributes. Project-level VIA settings remain unsupported.
