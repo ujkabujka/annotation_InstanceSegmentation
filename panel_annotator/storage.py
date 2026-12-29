@@ -3,6 +3,7 @@
 import getpass
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -54,6 +55,45 @@ def models(root):
                 yield family, p
 
 
+def ensure_examples(root):
+    """Seed reference files outside both discovery trees, never copying any weights."""
+    bundled = Path(__file__).resolve().parent.parent / "examples"
+    for mode, name, checkpoint, helpers in (
+        ("Semantic", "ExampleUNet", "demo.ckpt", ("layers/blocks.py",)),
+        ("Instance", "ExampleMaskRCNN", "detector.ckpt", ()),
+    ):
+        source = bundled / name
+        dest = root / "Models" / "Examples" / mode / name
+        try:
+            for filename in (
+                "README.md",
+                "config.json",
+                "model.py",
+                *helpers,
+                checkpoint,
+            ):
+                target = dest / filename
+                if target.exists():
+                    continue
+                if not target.parent.resolve().is_relative_to(root.resolve()):
+                    raise OSError(
+                        f"Example path points outside common folder: {target}"
+                    )
+                target.parent.mkdir(parents=True, exist_ok=True)
+                data = (
+                    b"" if filename == checkpoint else (source / filename).read_bytes()
+                )
+                try:
+                    with target.open("xb") as stream:
+                        stream.write(data)
+                except FileExistsError:
+                    # A second workstation may have just created it.
+                    continue
+        except OSError as exc:
+            # Read-only model shares should still be usable for annotation.
+            logging.warning("Cannot populate example %s: %s", name, exc)
+
+
 def setup(root):
     # Never recreate a missing share or disconnected mount point on startup.
     if not root.is_dir():
@@ -61,6 +101,7 @@ def setup(root):
     for name in ["Projects", "Configuration"]:
         (root / name).mkdir(exist_ok=True)
     found = list(models(root))
+    ensure_examples(root)
     with tempfile.NamedTemporaryFile(dir=root / "Projects"):
         pass
     return found

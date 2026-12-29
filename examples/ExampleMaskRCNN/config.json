@@ -1,0 +1,22 @@
+{
+  "name": "ExampleMaskRCNN",
+  "task": "instance_segmentation",
+  "framework": "pytorch",
+  "architecture": {
+    "script": "model.py",
+    "factory": "build_model",
+    "parameters": {"num_classes": 2}
+  },
+  "checkpoint": {
+    "file": "detector.ckpt",
+    "state_dict_key": "auto",
+    "remove_prefix": ""
+  },
+  "input": {
+    "size": [512, 512],
+    "color_space": "RGB",
+    "scale": 255,
+    "mean": [0, 0, 0],
+    "std": [1, 1, 1]
+  }
+}

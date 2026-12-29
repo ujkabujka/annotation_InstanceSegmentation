@@ -762,3 +762,50 @@ def test_package_output_contract():
     assert result.shape == (512, 512) and np.allclose(result, 0.5)
     with pytest.raises(ValueError, match="probabilities"):
         run(torch.full((512, 512), 2.0), {"activation": "none"})
+
+
+@pytest.mark.parametrize(
+    "mode,name", [("Semantic", "ExampleUNet"), ("Instance", "ExampleMaskRCNN")]
+)
+def test_admin_reference_packages(dirs, mode, name):
+    from panel_annotator import packages
+
+    local, root, _ = dirs
+    assert db.setup(root) == []
+    folder = root / "Models" / "Examples" / mode / name
+    cfg = db.read(folder / "config.json")
+    assert cfg["task"] == packages.MODES[mode]
+    weight = folder / cfg["checkpoint"]["file"]
+    assert weight.read_bytes() == b""
+    assert (folder / "README.md").is_file()
+    script = folder / "model.py"
+    original = script.read_bytes()
+    compile(original, "model.py", "exec")
+    if mode == "Semantic":
+        (folder / "layers/blocks.py").unlink()
+    script.unlink()
+    weight.write_bytes(b"admin-supplied content")
+    (folder / "config.json").write_text("admin notes")
+    (folder / "unrelated.pth").write_bytes(b"extra")
+    assert db.setup(root) == []
+    assert script.read_bytes() == original
+    if mode == "Semantic":
+        assert (folder / "layers/blocks.py").is_file()
+    assert weight.read_bytes() == b"admin-supplied content"
+    assert (folder / "config.json").read_text() == "admin notes"
+    assert not list(packages.discover(root))
+    assert not list(packages.tested(local))
+    assert not (local / "Models/Examples").exists()
+    weight.unlink()
+    db.setup(root)
+    assert weight.read_bytes() == b""
+    folder.rename(root / "backup")
+    db.setup(root)
+    assert db.read(folder / "config.json") == cfg
+    assert weight.read_bytes() == b""
+    assert (root / "backup" / "config.json").read_text() == "admin notes"
+    # Only the admin's deployed copy should be visible.
+    active = root / "Models" / "Holes" / mode / "Production_v1"
+    active.mkdir()
+    db.dump(active / "config.json", cfg)
+    assert list(packages.discover(root)) == [(mode, active)]

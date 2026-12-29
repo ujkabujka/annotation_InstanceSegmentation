@@ -14,6 +14,9 @@ Common folder/
   Configuration/
   Projects/
   Models/
+    Examples/
+      Semantic/ExampleUNet/
+      Instance/ExampleMaskRCNN/
     Panel/SAM/
       vit_b/
       vit_l/
@@ -27,6 +30,12 @@ Common folder/
 ```
 
 Use **Models** to open a directory. Place trusted nonempty .pth or .pt state dictionaries in the corresponding folder, then **Refresh**. Use **Import local checkpoint** for a private copy. SegFormer and StarDist are discovery only. [Model contracts](docs/INFERENCE_PIPELINE.md) explain which weights work. Detection alone does not verify compatibility.
+
+## Administrator examples
+
+Open the common folder and browse to **Models → Examples**. The app creates both reference packages on setup and restores missing files on startup or **Refresh**. Existing files stay untouched. The examples contain empty checkpoint placeholders and never appear in the model lists.
+
+Train elsewhere, then [prepare a deployment copy](docs/MODEL_PACKAGES.md#administrator-reference-folders) with the trained weights and matching code. Keep the repository’s `examples` directory with your offline application.
 
 ## Custom PyTorch and Lightning packages
 

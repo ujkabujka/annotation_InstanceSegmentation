@@ -2,6 +2,8 @@
 
 ## Current Windows test build
 
+Common folder setup now creates and repairs [administrator reference folders](docs/MODEL_PACKAGES.md#administrator-reference-folders) for semantic U-Net and instance Mask R-CNN. They are outside model discovery and contain empty checkpoint placeholders.
+
 **Custom model packages** are available from Models. Paste or load Python, add helper modules, select a PyTorch or Lightning checkpoint, and configure the input and output. Trust and test each version before annotation. Both semantic and instance packages support current-image and whole-project inference. See the [Windows guide and example U-Net](docs/MODEL_PACKAGES.md).
 
 Every project supports **Run SAM** and **Find holes** on the current image or the entire project. Initial processing remains optional. Discovery refreshes when opening the new project dialog or requesting inference. Memory recommendations no longer hide installed checkpoints. The common path is clickable and first setup is required. Local projects remain usable after disconnection. Each image stores a portrait-first view rotation independently of its original pixels.
@@ -10,7 +12,8 @@ This update addresses the eleven findings from the review of `67dac38`. Changes 
 
 ## Evidence
 
-- All 44 tests passed under Linux CPython 3.10.6 and 3.12.14 with Qt offscreen. Ruff lint and formatting checks passed.
+- All 46 tests passed under Linux CPython 3.10.6 and 3.12.14 with Qt offscreen. Ruff lint and formatting checks passed.
+- Setup checks cover missing examples, file repair, preservation of edits and exclusion from discovery. Separate CPU smoke tests used generated weights in deployment copies of both templates. Windows share permissions and real trained weights remain unverified.
 - Package regression tests cover dialog creation, safe discovery, strict checkpoint failure, cached version integrity, offline inference, custom instance masks, hooks and lower-resolution logits. A separate Qt offscreen run exercised Test Model, the trust prompt and the included multi-file U-Net with a generated Lightning-style checkpoint on CPU.
 - Regression checks cover a lone ViT-H checkpoint on a simulated CPU, no hardware recommendation, first setup, mock single-image SAM and whole-project hole runs, rotation, draft protection, failed writes, pending inference, replacement failure, malformed geometry, same-size content changes, a disconnected root, a 350-pixel tile seam and a narrow lifting tab.
 - CPU smoke checks use generated U-Net state and untrained SAM ViT-B and Mask R-CNN networks. These check execution only. No production accuracy measurements.

@@ -1,5 +1,18 @@
 # Custom PyTorch hole models
 
+## Administrator reference folders
+
+Common folder setup creates these examples without loading Python scripts or requiring PyTorch. Selection, startup and **Refresh** restore missing files. Only files that are absent are created, so edited files and existing weights stay intact. A workstation with write access to Models is needed for initial creation and repair.
+
+| Task | Reference under the common folder | Example deployment destination |
+|---|---|---|
+| Semantic | `Models/Examples/Semantic/ExampleUNet/` | `Models/Holes/Semantic/PanelUNet_v1/` |
+| Instance | `Models/Examples/Instance/ExampleMaskRCNN/` | `Models/Holes/Instance/PanelInstances_v1/` |
+
+Each folder contains a README, config.json, model.py and a zero-byte .ckpt placeholder. The U-Net includes layers/blocks.py. Discovery ignores the entire Examples tree even if someone puts real weights there.
+
+Train on the training computer. Prepare a renamed copy of the reference folder outside the live model tree. Replace the placeholder, architecture and any helpers, then match the configuration to training. Copy the complete versioned package to the deployment destination in the table. Open **Models → Test Model** on each workstation. Keep training data, optimizer files and credentials off the share.
+
 ## Try the included U-Net on Windows
 
 Install the [AI environment](../README.md#one-click-nvidia-setup-on-windows) first. From the repository root in PowerShell, run this once.
