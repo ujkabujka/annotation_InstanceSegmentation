@@ -76,7 +76,10 @@ class Canvas(QGraphicsView):
         im.setdefault("rotation", default_rotation(pix.size()))
         self.scene().clear()
         self.item = self.scene().addPixmap(pix)
+        self.item.setShapeMode(self.item.ShapeMode.BoundingRectShape)
         self.setSceneRect(QRectF(pix.rect()))
+        self.shape_cache = {}
+        self.index_regions()
         self.history = []
         self.future = []
         self.clip = []
@@ -109,15 +112,36 @@ class Canvas(QGraphicsView):
         self.tool = tool
         self.setFocus()
 
+    def index_regions(self):
+        """Shapes are replaced on edit. Reuse only geometry still in this image."""
+        geometry = {}
+        cells = {}
+        large = []
+        for index, r in enumerate(self.im["regions"]):
+            shape = r["shape_attributes"]
+            entry = self.shape_cache.get(id(shape))
+            if entry is None:
+                path = path_of(shape)
+                entry = shape, path, path.boundingRect()
+            geometry[id(shape)] = entry
+            bounds = entry[2]
+            if bounds.width() > 1024 or bounds.height() > 1024:
+                large.append(index)
+            else:
+                for cell in self.cells_in(bounds):
+                    cells.setdefault(cell, []).append(index)
+        self.shape_cache, self.cells, self.large = geometry, cells, large
+
+    @staticmethod
+    def cells_in(rect):
+        for y in range(int(rect.top() // 256), int(rect.bottom() // 256) + 1):
+            for x in range(int(rect.left() // 256), int(rect.right() // 256) + 1):
+                yield x, y
+
     def commit(self, rs, record=True):
         trial = dict(self.im, regions=rs)
-        for r in rs:
-            if not self.sceneRect().contains(
-                path_of(r["shape_attributes"]).boundingRect()
-            ):
-                self.notice.emit("Shape must fit inside image")
-                self.cancel()
-                return
+        # Validate in native coordinates, including the rotated ellipse extents.
+        trial.update(width=self.sceneRect().width(), height=self.sceneRect().height())
         try:
             validate(trial, require_panel=False)
         except ValueError as e:
@@ -128,6 +152,7 @@ class Canvas(QGraphicsView):
             self.history = (self.history + [self.im["regions"]])[-50:]
             self.future.clear()
         self.im.update(regions=rs, approved=False, changes=self.im["changes"] + 1)
+        self.index_regions()
         self.cancel()
         self.changed.emit()
 
@@ -139,20 +164,38 @@ class Canvas(QGraphicsView):
             dest.append(self.im["regions"])
             self.commit(src.pop(), False)
 
-    def visible(self):
-        for i, r in enumerate(self.im["regions"]):
+    def visible(self, rect=None):
+        regions = self.im["regions"]
+        indices = range(len(regions))
+        if rect is not None:
+            rect = rect.intersected(self.sceneRect())
+            if rect.isEmpty():
+                return
+            if (
+                rect.width() * rect.height()
+                < self.sceneRect().width() * self.sceneRect().height() / 2
+            ):
+                candidates = set(self.large)
+                for cell in self.cells_in(rect):
+                    candidates.update(self.cells.get(cell, ()))
+                indices = sorted(candidates)
+        for i in indices:
+            r = regions[i]
             cat = r["region_attributes"]["type"]
-            if cat not in self.hidden:
-                yield i, cat, path_of(r["shape_attributes"])
+            if cat in self.hidden:
+                continue
+            _, path, bounds = self.shape_cache[id(r["shape_attributes"])]
+            if rect is None or rect.intersects(bounds):
+                yield i, cat, path
 
     def drawForeground(self, p, rect):
         if not self.im or self.hide_all:
             return
         p.setRenderHint(QPainter.Antialiasing)
         scale = self.zoom
-        for i, cat, path in self.visible():
-            if not rect.intersects(path.boundingRect()):
-                continue
+        for i, cat, path in self.visible(
+            rect.adjusted(-4 / scale, -4 / scale, 4 / scale, 4 / scale)
+        ):
             selected = i in self.selected
             p.setPen(
                 QPen(
@@ -224,7 +267,8 @@ class Canvas(QGraphicsView):
             if not self.panel:
                 self.drag = ("draw", q, None, None)
         else:
-            for i, cat, path in reversed(list(self.visible())):
+            area = QRectF(q.x() - tol, q.y() - tol, 2 * tol, 2 * tol)
+            for i, cat, path in reversed(list(self.visible(area))):
                 if (cat == "panel") != self.panel:
                     continue
                 s = self.im["regions"][i]["shape_attributes"]
@@ -341,7 +385,7 @@ class Canvas(QGraphicsView):
             rect = QRectF(start, q).normalized()
             self.selected = {
                 j
-                for j, c, p in self.visible()
+                for j, c, p in self.visible(rect)
                 if c != "panel" and rect.contains(p.boundingRect())
             }
             self.preview = self.drag = None

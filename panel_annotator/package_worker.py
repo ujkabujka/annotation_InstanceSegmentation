@@ -150,26 +150,40 @@ def worker(conn, root, mode, device):
     sys.dont_write_bytecode = True
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     try:
-        import torch
-
-        device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        if device == "cpu":
-            torch.set_num_threads(min(4, torch.get_num_threads()))
         cfg = json.loads((root / "config.json").read_text(encoding="utf8"))
-        module, model = load_model(root, cfg, device)
-        with torch.inference_mode():
-            predict(module, model, cfg, mode, device, np.zeros((512, 512, 3), np.uint8))
-            conn.send_bytes(b"OK" + device.encode())
-            while data := conn.recv_bytes():
-                image = np.frombuffer(data, np.uint8).reshape(512, 512, 3).copy()
-                values = predict(module, model, cfg, mode, device, image)
-                buf = io.BytesIO()
-                np.savez(buf, *values)
-                conn.send_bytes(b"OK" + buf.getvalue())
+        if cfg.get("framework") == "onnx":
+            from .onnx_model import OnnxModel
+
+            engine = OnnxModel(root, cfg, mode, device)
+            serve(conn, engine, engine.device)
+        else:
+            import torch
+
+            device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+            if device == "cpu":
+                torch.set_num_threads(min(4, torch.get_num_threads()))
+            module, model = load_model(root, cfg, device)
+            with torch.inference_mode():
+                serve(
+                    conn,
+                    lambda image: predict(module, model, cfg, mode, device, image),
+                    device,
+                )
     except Exception as exc:
         conn.send_bytes(f"Error in {root.name} · {type(exc).__name__}: {exc}".encode())
     finally:
         conn.close()
+
+
+def serve(conn, predict_tile, device):
+    predict_tile(np.zeros((512, 512, 3), np.uint8))
+    conn.send_bytes(b"OK" + device.encode())
+    while data := conn.recv_bytes():
+        image = np.frombuffer(data, np.uint8).reshape(512, 512, 3).copy()
+        values = predict_tile(image)
+        buf = io.BytesIO()
+        np.savez(buf, *values)
+        conn.send_bytes(b"OK" + buf.getvalue())
 
 
 @contextmanager

@@ -1,0 +1,14 @@
+{
+  "name": "ONNXInstance",
+  "framework": "onnx",
+  "task": "instance_segmentation",
+  "checkpoint": {"file": "model.onnx"},
+  "input": {
+    "size": [512, 512],
+    "color_space": "RGB",
+    "scale": 255,
+    "mean": [0, 0, 0],
+    "std": [1, 1, 1]
+  },
+  "output": {"scores": "scores", "masks": "masks"}
+}

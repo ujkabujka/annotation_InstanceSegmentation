@@ -31,3 +31,5 @@ wheels/
 Thumbs.db
 .DS_Store
 /wheels-cuda/
+
+/wheels-onnx/

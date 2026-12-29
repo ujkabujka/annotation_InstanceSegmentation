@@ -44,22 +44,21 @@ class CreatePackage(QDialog):
         self.weight = QLineEdit()
         self.helpers = QLineEdit()
         for label, field, fn in [
-            ("Checkpoint", self.weight, self.browse),
+            ("Model file", self.weight, self.browse),
             ("Helper folder", self.helpers, self.folder),
         ]:
             row = QHBoxLayout()
             row.addWidget(field)
-            button(row, "Browse…", fn)
+            browse = button(row, "Browse…", fn)
+            if field is self.helpers:
+                self.helper_button = browse
             form.addRow(label, row)
         self.helpers.setPlaceholderText(
             "Optional · copies Python and JSON files recursively"
         )
-        box.addWidget(
-            QLabel(
-                "Paste model.py or load a file. Review all helper files before sharing."
-            )
-        )
-        tabs = QTabWidget()
+        self.hint = QLabel()
+        box.addWidget(self.hint)
+        self.tabs = tabs = QTabWidget()
         self.script = QPlainTextEdit()
         self.script.setPlaceholderText("def build_model(config):\n    ...")
         self.settings = QPlainTextEdit(
@@ -89,17 +88,50 @@ class CreatePackage(QDialog):
         ]:
             edit.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
             tabs.addTab(edit, label)
+        self.graph_settings = {}
+        for mode, output in [
+            ("Semantic", {"activation": "sigmoid", "resize": False}),
+            ("Instance", {"scores": "scores", "masks": "masks"}),
+        ]:
+            cfg = {
+                "input": json.loads(self.settings.toPlainText())["input"],
+                "output": output,
+            }
+            edit = QPlainTextEdit(json.dumps(cfg, indent=2))
+            edit.setFont(QFontDatabase.systemFont(QFontDatabase.FixedFont))
+            self.graph_settings[mode] = edit
+            tabs.addTab(edit, "ONNX · " + mode + " settings")
         box.addWidget(tabs, 1)
         row = QHBoxLayout()
         box.addLayout(row)
-        button(row, "Load model.py…", self.load)
+        self.load_button = button(row, "Load model.py…", self.load)
         row.addStretch()
         button(row, "Cancel", self.reject)
         button(row, "Create package", self.confirm, True)
 
+        self.weight.textChanged.connect(self.update_format)
+        self.mode.currentTextChanged.connect(self.update_format)
+        self.update_format()
+
+    def update_format(self, *_):
+        self.onnx = Path(self.weight.text().strip()).suffix.lower() == ".onnx"
+        self.helpers.setEnabled(not self.onnx)
+        self.helper_button.setEnabled(not self.onnx)
+        self.load_button.setVisible(not self.onnx)
+        self.hint.setText(
+            "ONNX · Single float32 RGB input [1, 3, 512, 512]. Check normalization and output settings."
+            if self.onnx
+            else "Select an ONNX file or paste Python for PyTorch. Review all helpers before sharing."
+        )
+        for index in range(self.tabs.count()):
+            visible = (
+                (index == 2 + self.mode.currentIndex()) if self.onnx else index < 2
+            )
+            self.tabs.setTabVisible(index, visible)
+
     def browse(self):
         name, _ = QFileDialog.getOpenFileName(
-            self, "Select checkpoint", "", "Weights (*.ckpt *.pth *.pt)"
+            self, "Select model", "", "Models (*.onnx *.ckpt *.pth *.pt)"
         )
         if name:
             self.weight.setText(name)
@@ -123,28 +155,37 @@ class CreatePackage(QDialog):
 
     def confirm(self):
         try:
-            settings = json.loads(self.settings.toPlainText())
+            mode = self.mode.currentText()
+            editor = self.graph_settings[mode] if self.onnx else self.settings
+            settings = json.loads(editor.toPlainText())
+            required = (
+                ("input", "output") if self.onnx else ("architecture", "checkpoint")
+            )
             if not isinstance(settings, dict) or not all(
-                isinstance(settings.get(key), dict)
-                for key in ("architecture", "checkpoint")
+                isinstance(settings.get(key), dict) for key in required
             ):
-                raise ValueError("Settings need architecture and checkpoint objects.")
-            script = self.script.toPlainText()
-            if (
-                not script.strip()
-                or not self.name.text().strip()
-                or not self.weight.text().strip()
-            ):
-                raise ValueError("Enter a package name, checkpoint and model.py.")
-            compile(script, "model.py", "exec")
+                raise ValueError(
+                    f"Settings need {required[0]} and {required[1]} objects."
+                )
+            if not self.name.text().strip() or not self.weight.text().strip():
+                raise ValueError("Enter a package name and select a model file.")
+            script = ""
+            helpers = None
+            if not self.onnx:
+                script = self.script.toPlainText()
+                if not script.strip():
+                    raise ValueError("Paste or load the PyTorch architecture.")
+                compile(script, "model.py", "exec")
+                if self.helpers.text().strip():
+                    helpers = Path(self.helpers.text())
             self.args = (
                 Path(self.destination.currentData()),
-                self.mode.currentText(),
+                mode,
                 self.name.text().strip(),
                 script,
-                Path(self.weight.text()),
+                Path(self.weight.text().strip()),
                 settings,
-                Path(self.helpers.text()) if self.helpers.text().strip() else None,
+                helpers,
             )
         except (ValueError, SyntaxError) as exc:
             QMessageBox.warning(self, "Check package", str(exc))
@@ -194,12 +235,25 @@ def package_controls(window, dialog, box):
         mode, path = choices.currentData()
         dialog.accept()
 
-        def authorize(root):
+        def prepare(_):
+            root = packages.snapshot(window.home, mode, Path(path))
+            return root, json.loads(
+                (root / "config.json").read_text(encoding="utf8")
+            ).get("framework") == "onnx"
+
+        def authorize(info):
+            root, onnx = info
             confirm = QMessageBox(window)
             confirm.setWindowTitle("Trust and load model?")
             confirm.setTextFormat(Qt.PlainText)
+            question = "Test the ONNX graph" if onnx else "Run Python"
+            warning = (
+                "Use only trusted ONNX files. No model.py is loaded."
+                if onnx
+                else "The worker has your Windows account permissions. Only continue if you trust the script and every helper."
+            )
             confirm.setText(
-                f"Run Python from {path}?\n\nSHA-256 package ID\n{root.parent.name}\n\nThe worker has your Windows account permissions. Only continue if you trust the script and every helper. A successful test enables this local version."
+                f"{question} from {path}?\n\nSHA-256 package ID\n{root.parent.name}\n\n{warning} A successful test enables this local version."
             )
             confirm.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
             confirm.setDefaultButton(QMessageBox.Cancel)
@@ -227,7 +281,7 @@ def package_controls(window, dialog, box):
 
         window.work(
             "Verifying package files…",
-            lambda _: packages.snapshot(window.home, mode, Path(path)),
+            prepare,
             authorize,
         )
 

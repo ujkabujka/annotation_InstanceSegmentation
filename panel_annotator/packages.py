@@ -54,9 +54,11 @@ def files(root):
 
 def manifest(root, mode):
     cfg = db.read(root / "config.json")
-    if cfg["task"] != MODES[mode] or cfg.get("framework", "pytorch") != "pytorch":
-        raise ValueError(f"Expected a PyTorch {mode} package.")
-    if (
+    framework = cfg.get("framework", "pytorch")
+    if cfg["task"] != MODES[mode] or framework not in ("pytorch", "onnx"):
+        raise ValueError(f"Expected a PyTorch or ONNX {mode} package.")
+    onnx = framework == "onnx"
+    if not onnx and (
         cfg["architecture"].get("script", "model.py") != "model.py"
         or not (root / "model.py").is_file()
     ):
@@ -65,13 +67,19 @@ def manifest(root, mode):
     db.check_name(name)
     weight = root / name
     if (
-        weight.suffix.lower() not in WEIGHTS
+        weight.suffix.lower() not in ({".onnx"} if onnx else WEIGHTS)
         or weight.is_symlink()
         or not weight.is_file()
         or not weight.stat().st_size
     ):
-        raise ValueError(f"Expected a nonempty .ckpt, .pt or .pth file: {name}")
+        raise ValueError(
+            f"Missing, empty or incompatible {framework} model file: {name}"
+        )
     entries = [*files(root), weight]
+    if onnx and any(p.suffix.lower() == ".py" for p in entries):
+        raise ValueError(
+            "Remove Python scripts from the ONNX package. Only config.json and the graph are needed."
+        )
     return {p.relative_to(root).as_posix(): db.digest(p) for p in entries}
 
 
@@ -94,17 +102,27 @@ def create(root, mode, name, script, weight, settings, helpers=None):
         raise ValueError(
             "Choose a visible, unique package name outside the built-in folders."
         )
-    if not script.strip():
-        raise ValueError("Paste your model.py script first.")
-    compile(script, "model.py", "exec")
-    if weight.suffix.lower() not in WEIGHTS or not weight.is_file():
-        raise ValueError("Select a .ckpt, .pth or .pt checkpoint.")
+    onnx = weight.suffix.lower() == ".onnx"
+    if not onnx:
+        if not script.strip():
+            raise ValueError("Paste your model.py script first.")
+        compile(script, "model.py", "exec")
+    if weight.suffix.lower() not in WEIGHTS | {".onnx"} or not weight.is_file():
+        raise ValueError("Select a .ckpt, .pth, .pt or .onnx model.")
+    if onnx and (script.strip() or helpers):
+        raise ValueError("ONNX packages do not use Python scripts or helper folders.")
     parent = root / "Models" / "Holes" / mode
     dest = parent / name
     if dest.exists():
         raise ValueError("This package already exists. Use a new version name.")
-    cfg = dict(settings, name=name, framework="pytorch", task=MODES[mode])
-    cfg["checkpoint"] = dict(cfg["checkpoint"], file=weight.name)
+    cfg = dict(
+        settings, name=name, framework="onnx" if onnx else "pytorch", task=MODES[mode]
+    )
+    if onnx:
+        cfg.pop("architecture", None)
+        cfg["checkpoint"] = {"file": weight.name}
+    else:
+        cfg["checkpoint"] = dict(cfg["checkpoint"], file=weight.name)
     if helpers:
         if not helpers.is_dir() or parent.resolve().is_relative_to(helpers.resolve()):
             raise ValueError(
@@ -121,7 +139,8 @@ def create(root, mode, name, script, weight, settings, helpers=None):
         staged.mkdir()
         if helpers:
             copy_files(helpers, staged, names)
-        (staged / "model.py").write_text(script, encoding="utf8")
+        if not onnx:
+            (staged / "model.py").write_text(script, encoding="utf8")
         db.dump(staged / "config.json", cfg)
         shutil.copyfile(weight, staged / weight.name)
         entries = manifest(staged, mode)

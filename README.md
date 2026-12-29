@@ -16,7 +16,9 @@ Common folder/
   Models/
     Examples/
       Semantic/ExampleUNet/
+      Semantic/ONNXSemantic/
       Instance/ExampleMaskRCNN/
+      Instance/ONNXInstance/
     Panel/SAM/
       vit_b/
       vit_l/
@@ -33,9 +35,19 @@ Use **Models** to open a directory. Place trusted nonempty .pth or .pt state dic
 
 ## Administrator examples
 
-Open the common folder and browse to **Models → Examples**. The app creates both reference packages on setup and restores missing files on startup or **Refresh**. Existing files stay untouched. The examples contain empty checkpoint placeholders and never appear in the model lists.
+Open the common folder and browse to **Models → Examples**. The app creates the PyTorch and ONNX reference packages on setup and restores missing files on startup or **Refresh**. Existing files stay untouched. The examples contain empty checkpoint placeholders and never appear in the model lists.
 
 Train elsewhere, then [prepare a deployment copy](docs/MODEL_PACKAGES.md#administrator-reference-folders) with the trained weights and matching code. Keep the repository’s `examples` directory with your offline application.
+
+## ONNX hole detection
+
+Run **Install-ONNX.cmd** after creating your Windows virtual environment for CPU inference. For a compatible CUDA 12.x and cuDNN 9 setup, use `.\Install-ONNX.cmd cuda` instead. Install only one distribution. ONNX support is optional and existing PyTorch projects need no changes.
+
+1. Choose **Models → Create Model Package**, select Semantic or Instance, then browse to the exported `.onnx` file.
+2. Check input normalization, output names and activation, then create the package. There is no Python architecture script to maintain.
+3. In **Models**, select the package and use **Test Model**. On success, choose **Find holes** on an image with a panel. Automatic panel detection still uses SAM and PyTorch.
+
+See the [ONNX deployment guide](docs/ONNX.md) for supported shapes, offline wheels, examples and U-Net export.
 
 ## Custom PyTorch and Lightning packages
 
@@ -98,7 +110,7 @@ Start with ViT-B. **Refresh** updates the catalog. The app lists all detected SA
 
 **Initial processing** controls what runs when creating a project. Every project, including **Manual**, has both model buttons. Each button rescans the folders.
 
-1. Choose **Run SAM…** to detect a panel while keeping existing holes. Choose **Find holes…** to use U-Net or Mask R-CNN while keeping existing panels. Each target image needs a panel for hole detection.
+1. Choose **Run SAM…** to detect a panel while keeping existing holes. Choose **Find holes…** to use a built-in model or a tested PyTorch or ONNX package while keeping existing panels. Each target image needs a panel for hole detection.
 2. Select the checkpoint and **Current image** or **Whole project**, then **Load and run**. Confirm before replacing existing annotations. A successful replacement requires fresh approval. A missing SAM result retains the old panel.
 3. If automatic holes are pending, use **Run pending** to resume or **Review manually** to take responsibility for that image. Changing the project threshold reruns each processed image with its recorded model. Older images without a model record use the last project model. Editing holes or approving an image locks the threshold.
 

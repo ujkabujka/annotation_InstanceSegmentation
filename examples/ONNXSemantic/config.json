@@ -1,0 +1,14 @@
+{
+  "name": "ONNXSemantic",
+  "framework": "onnx",
+  "task": "semantic_segmentation",
+  "checkpoint": {"file": "model.onnx"},
+  "input": {
+    "size": [512, 512],
+    "color_space": "RGB",
+    "scale": 255,
+    "mean": [0, 0, 0],
+    "std": [1, 1, 1]
+  },
+  "output": {"name": "logits", "activation": "sigmoid", "resize": false}
+}

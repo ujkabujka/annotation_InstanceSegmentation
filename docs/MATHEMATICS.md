@@ -16,7 +16,7 @@ Use a positive separable Hann window. For $k$ between 0 and 511,
 
 $$h(k)=\tfrac12(1-\cos(2\pi k/511)),\qquad w(u,v)=\max(0.01,h(u)h(v)).$$
 
-Accumulate probabilities and weights in two float32 buffers. At a covered pixel $q$,
+Accumulate probabilities and weights in two rolling float32 buffers. Tiles arrive in nondecreasing order of their top row. Before a new tile row starts at $y$, all pixels above $y$ have received their final contribution. Normalize those rows, emit the thresholded bytes and retain the overlap. The final flush covers the remaining rows. For image width $W$ and height $H$, the two accumulation buffers require $8W\min(512,H)$ bytes and the output mask requires $WH$ bytes. At a covered pixel $q$,
 
 $$p(q)=\frac{\sum_i w_i(q)p_i(q)}{\sum_i w_i(q)}.$$
 

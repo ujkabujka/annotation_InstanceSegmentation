@@ -1,5 +1,6 @@
 """CPU and CUDA adapters. All geometry leaves this module in original pixels."""
 
+from contextlib import nullcontext
 from copy import deepcopy
 from pathlib import Path
 from threading import Event
@@ -43,7 +44,7 @@ def hardware():
 
         gpu = torch.cuda.mem_get_info()[0] / 2**30 if torch.cuda.is_available() else 0
     except (ImportError, OSError, RuntimeError):
-        return f"{ram:.1f} GB free RAM · Install AI packages for inference", []
+        return f"{ram:.1f} GB free RAM · PyTorch unavailable for SAM", []
     sizes = ["vit_b"]
     if gpu >= 6 and ram >= 6:
         sizes.insert(0, "vit_l")
@@ -104,20 +105,39 @@ def tiles(rgb, panel):
             )
 
 
-def reconstruct(rgb, panel, predict):
-    total = np.zeros(rgb.shape[:2], np.float32)
+def reconstruct(rgb, panel, predict, *, threshold=None):
+    """Flush rows once no later tile can contribute to them. Keep full precision
+    through blending and emit a byte mask when probabilities aren't requested.
+    """
+    height, width = rgb.shape[:2]
+    output = np.zeros((height, width), np.float32 if threshold is None else np.uint8)
+    total = np.zeros((min(512, height), width), np.float32)
     weights = np.zeros_like(total)
     edge = np.hanning(512).astype(np.float32)
     window = np.maximum(0.01, np.outer(edge, edge))
+
+    def flush(rows):
+        data = total[:rows]
+        np.divide(data, weights[:rows], out=data, where=weights[:rows] > 0)
+        output[top : top + rows] = data if threshold is None else data >= threshold
+        if rows < len(total):
+            for buffer in (total, weights):
+                buffer[:-rows] = buffer[rows:]
+                buffer[-rows:] = 0
+
+    top = None
     for x, y, h, w, tile in tiles(rgb, panel):
+        if top is not None and y != top:
+            flush(y - top)
+        top = y
         p = predict(tile)
         if p.shape != (512, 512) or not np.isfinite(p).all():
             raise ValueError("Expected one finite probability map per tile")
-        loc = np.s_[y : y + h, x : x + w]
-        total[loc] += p[:h, :w] * window[:h, :w]
-        weights[loc] += window[:h, :w]
-    np.divide(total, weights, out=total, where=weights > 0)
-    return total
+        total[:h, x : x + w] += p[:h, :w] * window[:h, :w]
+        weights[:h, x : x + w] += window[:h, :w]
+    if top is not None:
+        flush(min(len(total), height - top))
+    return output
 
 
 def contours(mask, panel, offset=(0, 0)):
@@ -323,11 +343,17 @@ def merge_instances(rgb, panel, detect):
 
 
 def run(folder, project, report, device=None, *, checkpoint=True):
-    import torch
-
     opts = project["options"]
-    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     images = project["images"]
+    package = Path(opts.get("model") or "").name == "config.json"
+    needs_sam = any(panel_of(i) is None and not i.get("attempted") for i in images)
+    worker_device = device
+    context = nullcontext()
+    if needs_sam or not package:
+        import torch
+
+        device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        context = torch.inference_mode()
 
     def batch(stage, process):
         nonlocal current, tile_number
@@ -353,8 +379,8 @@ def run(folder, project, report, device=None, *, checkpoint=True):
         bind_original(folder, im)
         return image(folder / "images" / im["filename"])
 
-    with torch.inference_mode():
-        if any(panel_of(i) is None and not i.get("attempted") for i in images):
+    with context:
+        if needs_sam:
             try:
                 from segment_anything import SamPredictor, sam_model_registry
             except ImportError as exc:
@@ -387,13 +413,13 @@ def run(folder, project, report, device=None, *, checkpoint=True):
         ):
             return ""
         instance = opts["mode"] == "Instance"
-        if Path(opts["model"]).name == "config.json":
+        if package:
             from . import packages
             from .package_worker import session
 
             root = Path(opts["model"]).parent
             packages.verify(folder.parent.parent, opts["mode"], root)
-            with session(root, opts["mode"], device) as (infer, _):
+            with session(root, opts["mode"], worker_device) as (infer, used):
 
                 def custom_predict(tile):
                     tile_progress()
@@ -416,7 +442,7 @@ def run(folder, project, report, device=None, *, checkpoint=True):
                     )
 
                 batch(
-                    "Custom hole detection",
+                    f"Custom hole detection · {used.upper()}",
                     lambda im: apply_holes(im, rgb, regions, opts),
                 )
             return ""
@@ -451,8 +477,8 @@ def run(folder, project, report, device=None, *, checkpoint=True):
 
 
 def semantic_regions(rgb, panel, predict, threshold):
-    probs = reconstruct(rgb, panel, predict)
-    return list(contours((probs >= threshold).astype(np.uint8), panel))
+    mask = reconstruct(rgb, panel, predict, threshold=threshold)
+    return list(contours(mask, panel))
 
 
 def apply_holes(im, rgb, regions, opts):

@@ -2,6 +2,10 @@
 
 ## Current Windows test build
 
+**Large images** now use cached paths and a spatial index for drawing and picking, cached thumbnails and compact atomic saves that reuse unchanged annotations. Semantic reconstruction blends overlapping tiles in a rolling 512-row buffer. Each row is thresholded only after its final contribution.
+
+**[ONNX hole detection](docs/ONNX.md)** supports semantic and instance packages through Create Model Package, Test Model and the offline cache. Install-ONNX.cmd provides separate CPU and CUDA choices. The common folder includes reference packages for both tasks. SAM still requires PyTorch.
+
 Landscape views default to clockwise rotation. **Auto portrait** resets a saved view. Added local writer locks, status filtering, image size estimates, rotated thumbnails, custom category renaming, configurable guided review with navigator coverage, inference pause and stop, and per-image model selection during threshold changes.
 
 Common folder setup now creates and repairs [administrator reference folders](docs/MODEL_PACKAGES.md#administrator-reference-folders) for semantic U-Net and instance Mask R-CNN. They are outside model discovery and contain empty checkpoint placeholders.
@@ -14,7 +18,10 @@ This update addresses the eleven findings from the review of `67dac38`. Changes 
 
 ## Evidence
 
-- All 51 tests passed under Linux CPython 3.10.6 and 3.12.14 with Qt offscreen. Ruff lint and formatting checks passed.
+- All 63 tests passed under Linux CPython 3.10.6 and 3.12.14 with Qt offscreen. Ruff lint, formatting and dependency checks passed.
+- The [editor benchmark](docs/DEVELOPMENT.md#performance-and-onnx-tests) compared the previous build with this one on Linux using a 10000 × 8000 pixmap and 40 records with 800 polygon holes each. Median warm atomic save time fell from 801.46 to 10.74 ms. Median zoomed overlay rendering fell from 5.90 to 0.10 ms and a vertex edit excluding save fell from 9.59 to 4.77 ms. These timings exclude decoding and display compositing.
+- A separate synthetic 10000 × 8000 reconstruction with a deterministic tile predictor reduced peak process memory from 1057 to 422 MiB. The output mask was byte-identical and all 800 holes were retained.
+- ONNX Runtime 1.23.2 CPU tests exercised semantic and instance packages offline, output contracts and changed-file rejection. The bundled U-Net export matched PyTorch within 0.00000012 probability on one deterministic tile. Windows x64 CPU and GPU wheel resolution passed for Python 3.10 and 3.12.
 - A separate CPU test stopped automatic inference on image two and verified that resuming retained the completed first image.
 - A synthetic 10000 × 8000 landscape JPEG opened clockwise with a thumbnail. At each of the four zoom levels, the first two areas, row transition and final guided review area fit the viewport.
 - Setup checks cover missing examples, file repair, preservation of edits and exclusion from discovery. Separate CPU smoke tests used generated weights in deployment copies of both templates. Windows share permissions and real trained weights remain unverified.
@@ -28,7 +35,7 @@ This update addresses the eleven findings from the review of `67dac38`. Changes 
 
 ## Next validation
 
-1. Verify package creation, trust confirmation and worker startup with a real checkpoint on Windows. Exercise Start.cmd on Windows, including disconnected startup, SMB permissions, DPI scaling, CUDA memory pressure and interrupted transfers.
+1. Verify package creation, trust confirmation and worker startup with real checkpoints and ONNX graphs on Windows. Check the CPU and CUDA installers and the provider shown by Test Model. Exercise Start.cmd on Windows, including disconnected startup, SMB permissions, DPI scaling, CUDA memory pressure and interrupted transfers.
 2. Match U-Net layers, input preprocessing and outputs to actual weights. Evaluate SAM attachment trimming, small contour fidelity and instance seam duplicates. SegFormer and StarDist have folder discovery only.
-3. Benchmark complete 40-image jobs. Full images and reconstruction buffers must fit in RAM. Check pause latency, thumbnail decoding and guided coverage on the target machines.
+3. Benchmark complete 40-image jobs. Measure RAM with full images, models and instance masks. Check pause latency, thumbnail decoding and guided coverage on the target machines.
 4. Check project locking across Windows processes, review permissions and support more VIA metadata. The current release uses Windows permissions. VIA export preserves imported file and region attributes. Project-level VIA settings remain unsupported.

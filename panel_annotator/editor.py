@@ -1,3 +1,4 @@
+from functools import lru_cache
 from math import ceil
 
 from PySide6.QtCore import (
@@ -52,13 +53,25 @@ def button(layout, text, slot, primary=False):
 class ThumbnailLoader(QObject):
     ready = Signal(int, QImage, int)
 
+    @staticmethod
+    @lru_cache(maxsize=128)
+    def decode(path, mtime_ns, byte_count):
+        # Only scaled QImages are shared between projects, never full pixmaps.
+        reader = QImageReader(str(path))
+        size = reader.size()
+        if not size.isValid():
+            return QImage(), 0
+        reader.setScaledSize(size.scaled(QSize(80, 80), Qt.KeepAspectRatio))
+        return reader.read(), default_rotation(size)
+
     def load(self, index, path):
         def read():
-            reader = QImageReader(str(path))
-            size = reader.size()
-            if size.isValid():
-                reader.setScaledSize(size.scaled(QSize(80, 80), Qt.KeepAspectRatio))
-            self.ready.emit(index, reader.read(), default_rotation(size))
+            try:
+                stat = path.stat()
+                image, angle = self.decode(path, stat.st_mtime_ns, stat.st_size)
+            except OSError:
+                image, angle = QImage(), 0
+            self.ready.emit(index, image, angle)
 
         QThreadPool.globalInstance().start(read)
 
@@ -135,6 +148,7 @@ class Editor(QWidget):
     def __init__(self, folder, p):
         super().__init__()
         self.folder, self.p = folder, p
+        self.snapshot_cache = {}
         self.c = c = Canvas()
         self.index = None
         self.unsaved = False
@@ -451,6 +465,7 @@ class Editor(QWidget):
                 if attrs["type"] == old:
                     attrs["type"] = name
 
+        self.snapshot_cache.clear()
         for im in affected:
             rename_regions(im["regions"])
             im["approved"] = False
@@ -563,7 +578,7 @@ class Editor(QWidget):
         if not self.c.im:
             return
         try:
-            dump(self.folder / "project.json", self.p)
+            dump(self.folder / "project.json", self.p, self.snapshot_cache)
         except (OSError, ValueError) as exc:
             self.unsaved = True
             self.retry.show()

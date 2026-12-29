@@ -1,4 +1,6 @@
-# Custom PyTorch hole models
+# Custom hole models
+
+For exported graphs, follow the [ONNX setup and deployment guide](ONNX.md). The Python interfaces below apply to PyTorch packages.
 
 ## Administrator reference folders
 
@@ -8,8 +10,10 @@ Common folder setup creates these examples without loading Python scripts or req
 |---|---|---|
 | Semantic | `Models/Examples/Semantic/ExampleUNet/` | `Models/Holes/Semantic/PanelUNet_v1/` |
 | Instance | `Models/Examples/Instance/ExampleMaskRCNN/` | `Models/Holes/Instance/PanelInstances_v1/` |
+| ONNX semantic | `Models/Examples/Semantic/ONNXSemantic/` | `Models/Holes/Semantic/PanelONNX_v1/` |
+| ONNX instance | `Models/Examples/Instance/ONNXInstance/` | `Models/Holes/Instance/InstancesONNX_v1/` |
 
-Each folder contains a README, config.json, model.py and a zero-byte .ckpt placeholder. The U-Net includes layers/blocks.py. Discovery ignores the entire Examples tree even if someone puts real weights there.
+Each folder contains a README and config.json. PyTorch examples include model.py and a zero-byte .ckpt placeholder. ONNX examples contain an empty model.onnx placeholder. The U-Net includes layers/blocks.py. Discovery ignores the entire Examples tree even if someone puts real weights there.
 
 Train on the training computer. Prepare a renamed copy of the reference folder outside the live model tree. Replace the placeholder, architecture and any helpers, then match the configuration to training. Copy the complete versioned package to the deployment destination in the table. Open **Models → Test Model** on each workstation. Keep training data, optimizer files and credentials off the share.
 

@@ -13,6 +13,12 @@ Open the folder in VS Code, select the local .venv interpreter and use F5. Use C
 
 Optional AI dependencies are separate so manual work requires no torch. On Windows use Install-AI-CPU.cmd. For CUDA use official matching PyTorch and torchvision binaries appropriate for the driver, plus segment-anything 1.0. The tested API versions are in ai.txt. Run the interpreter directly after installing extras because a fresh uv sync can prune them. For Linux CPU tests we used `uv pip install torch==2.8.0+cpu torchvision==0.23.0+cpu segment-anything==1.0 --index https://download.pytorch.org/whl/cpu`.
 
+## Performance and ONNX tests
+
+Run `python -m tools.benchmark_editor` in the application environment for median overlay, edit and warm atomic save timings. It constructs one 10000 × 8000 pixmap and 40 synthetic records with 800 eight-vertex polygons each. The overlay timing excludes image decoding and display compositing. The save test includes flush, fsync and replacement after a warm-up.
+
+For ONNX integration tests, add `onnx==1.19.1` and one ONNX Runtime distribution (tested with `onnxruntime==1.23.2`). Then run `python -m pytest -q tests/test_onnx.py tests/test_performance.py`. Tests that generate graphs skip when the optional packages are absent. See [ONNX setup](ONNX.md) for the workstation installer.
+
 ## Build an offline copy from source
 
 On a connected Windows x64 host with Python 3.12 run

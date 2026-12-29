@@ -31,15 +31,57 @@ HOME = (
 )
 
 
-def dump(path, data):
+def _compact(value):
+    return json.dumps(
+        value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    ).encode("utf8")
+
+
+def _project_chunks(project, cache):
+    """Serialize metadata every time. Reuse inactive region lists between edits.
+
+    Geometry edits replace the list. In-place project-wide category renames
+    explicitly clear this editor's cache before saving.
+    """
+    meta = {k: v for k, v in project.items() if k != "images"}
+    yield _compact(meta)[:-1]
+    yield b',"images":[' if meta else b'"images":['
+    for i, im in enumerate(project["images"]):
+        if i:
+            yield b","
+        regions = im["regions"]
+        key = (id(regions), im["changes"], len(regions))
+        if i == project["index"] or i not in cache or cache[i][0] != key:
+            cache[i] = (key, _compact(regions))
+        attributes = {k: v for k, v in im.items() if k != "regions"}
+        yield _compact(attributes)[:-1]
+        yield b',"regions":' if attributes else b'"regions":'
+        yield cache[i][1]
+        yield b"}"
+    yield b"]}"
+
+
+def dump(path, data, cache=None):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        "w", encoding="utf8", dir=path.parent, delete=False
-    ) as f:
-        json.dump(data, f, ensure_ascii=False, indent=2, allow_nan=False)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(f.name, path)
+    temp = tempfile.NamedTemporaryFile("wb", dir=path.parent, delete=False)
+    try:
+        with temp as f:
+            if cache is not None:
+                f.writelines(_project_chunks(data, cache))
+            elif path.name in ("project.json", "before-inference.json"):
+                f.write(_compact(data))
+            else:
+                f.write(
+                    json.dumps(
+                        data, ensure_ascii=False, indent=2, allow_nan=False
+                    ).encode("utf8")
+                )
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp.name, path)
+    except Exception:
+        Path(temp.name).unlink(missing_ok=True)
+        raise
 
 
 def read(path):
@@ -59,8 +101,10 @@ def ensure_examples(root):
     """Seed reference files outside both discovery trees, never copying any weights."""
     bundled = Path(__file__).resolve().parent.parent / "examples"
     for mode, name, checkpoint, helpers in (
-        ("Semantic", "ExampleUNet", "demo.ckpt", ("layers/blocks.py",)),
-        ("Instance", "ExampleMaskRCNN", "detector.ckpt", ()),
+        ("Semantic", "ExampleUNet", "demo.ckpt", ("model.py", "layers/blocks.py")),
+        ("Instance", "ExampleMaskRCNN", "detector.ckpt", ("model.py",)),
+        ("Semantic", "ONNXSemantic", "model.onnx", ()),
+        ("Instance", "ONNXInstance", "model.onnx", ()),
     ):
         source = bundled / name
         dest = root / "Models" / "Examples" / mode / name
@@ -68,7 +112,6 @@ def ensure_examples(root):
             for filename in (
                 "README.md",
                 "config.json",
-                "model.py",
                 *helpers,
                 checkpoint,
             ):
