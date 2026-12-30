@@ -52,7 +52,7 @@ def load_model(root, cfg, device):
     return module, model.eval().to(device)
 
 
-def predict(module, model, cfg, mode, device, image):
+def prepare_input(module, cfg, image):
     import torch
 
     spec = cfg.get("input", {})
@@ -87,30 +87,42 @@ def predict(module, model, cfg, mode, device, image):
         x = x.unsqueeze(0)
     if x.ndim != 4 or x.shape[0] != 1 or not torch.isfinite(x).all():
         raise ValueError("Expected finite CHW or 1×C×H×W input")
-    output = model(x.to(device))
-    custom = hasattr(module, "postprocess")
-    if custom:
+    return x
+
+
+def unpack(module, cfg, mode, output):
+    """Select the same model tensors for inference and ONNX tracing."""
+    if hasattr(module, "postprocess"):
         output = module.postprocess(output, cfg)
     if mode == "Instance":
         if isinstance(output, (list, tuple)):
             output = output[0]
-        scores = torch.as_tensor(output["scores"]).float()
-        masks = torch.as_tensor(output["masks"]).float()
+        return output["scores"], output["masks"]
+    if not hasattr(module, "postprocess"):
+        if isinstance(output, dict):
+            return output["logits"]
+        if hasattr(output, "logits"):
+            return output.logits
+    return output
+
+
+def predict(module, model, cfg, mode, device, image):
+    import torch
+
+    x = prepare_input(module, cfg, image)
+    output = unpack(module, cfg, mode, model(x.to(device)))
+    if mode == "Instance":
+        scores, masks = (torch.as_tensor(t).float() for t in output)
         if masks.ndim == 4 and masks.shape[1] == 1:
             masks = masks[:, 0]
         if scores.ndim != 1 or masks.shape != (len(scores), 512, 512):
             raise ValueError("Expected N scores and N × 512 × 512 masks")
         result = (scores, masks)
     else:
-        if not custom:
-            if isinstance(output, dict):
-                output = output["logits"]
-            elif hasattr(output, "logits"):
-                output = output.logits
         y = torch.as_tensor(output).float()
         if not torch.isfinite(y).all():
             raise ValueError("Non-finite semantic output")
-        if not custom:
+        if not hasattr(module, "postprocess"):
             if y.ndim == 2:
                 y = y[None, None]
             elif y.ndim == 3:
@@ -146,12 +158,17 @@ def predict(module, model, cfg, mode, device, image):
     return [v.cpu().numpy() for v in result]
 
 
-def worker(conn, root, mode, device):
+def worker(conn, root, mode, device, export_to):
     sys.dont_write_bytecode = True
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     try:
         cfg = json.loads((root / "config.json").read_text(encoding="utf8"))
-        if cfg.get("framework") == "onnx":
+        if export_to is not None:
+            from .onnx_export import export
+
+            settings = export(root, cfg, mode, export_to)
+            conn.send_bytes(b"OK" + json.dumps(settings).encode())
+        elif cfg.get("framework") == "onnx":
             from .onnx_model import OnnxModel
 
             engine = OnnxModel(root, cfg, mode, device)
@@ -187,10 +204,10 @@ def serve(conn, predict_tile, device):
 
 
 @contextmanager
-def session(root, mode, device):
+def connection(root, mode, device, export_to=None):
     ctx = multiprocessing.get_context("spawn")
     parent, child = ctx.Pipe()
-    proc = ctx.Process(target=worker, args=(child, root, mode, device))
+    proc = ctx.Process(target=worker, args=(child, root, mode, device, export_to))
     proc.start()
     child.close()
 
@@ -213,7 +230,7 @@ def session(root, mode, device):
             return tuple(data[k] for k in data.files)
 
     try:
-        yield exchange, exchange()
+        yield exchange
     finally:
         try:
             parent.send_bytes(b"")
@@ -224,3 +241,14 @@ def session(root, mode, device):
         if proc.is_alive():
             proc.terminate()
             proc.join()
+
+
+@contextmanager
+def session(root, mode, device):
+    with connection(root, mode, device) as exchange:
+        yield exchange, exchange()
+
+
+def export_graph(root, mode, path):
+    with connection(root, mode, "cpu", path) as exchange:
+        return json.loads(exchange())

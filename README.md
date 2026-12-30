@@ -41,6 +41,8 @@ Train elsewhere, then [prepare a deployment copy](docs/MODEL_PACKAGES.md#adminis
 
 ## ONNX hole detection
 
+**Have a PyTorch package already?** With the AI environment installed, run `.\Install-ONNX.cmd export` once. In **Models → Convert to ONNX**, select the folder containing `model.py`, `config.json` and the checkpoint. Choose a new package name, review the destination and confirm only trusted code. The app checks the export against PyTorch on CPU. Open **Models → Test Model** to enable the converted copy. See [conversion instructions and limits](docs/ONNX.md#convert-a-pytorch-package-in-models).
+
 Run **Install-ONNX.cmd** after creating your Windows virtual environment for CPU inference. For a compatible CUDA 12.x and cuDNN 9 setup, use `.\Install-ONNX.cmd cuda` instead. Install only one distribution. ONNX support is optional and existing PyTorch projects need no changes.
 
 1. Choose **Models → Create Model Package**, select Semantic or Instance, then browse to the exported `.onnx` file.

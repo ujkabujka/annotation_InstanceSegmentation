@@ -94,7 +94,7 @@ def copy_files(source, dest, names):
         shutil.copyfile(source / name, target)
 
 
-def create(root, mode, name, script, weight, settings, helpers=None):
+def destination(root, mode, name):
     db.check_name(name)
     if name.startswith(".") or name.casefold() in {
         f.split("/")[-1].casefold() for f in db.FAMILIES
@@ -102,6 +102,15 @@ def create(root, mode, name, script, weight, settings, helpers=None):
         raise ValueError(
             "Choose a visible, unique package name outside the built-in folders."
         )
+    dest = root / "Models" / "Holes" / mode / name
+    if dest.exists():
+        raise ValueError("This package already exists. Use a new version name.")
+    return dest
+
+
+def create(root, mode, name, script, weight, settings, helpers=None):
+    dest = destination(root, mode, name)
+    parent = dest.parent
     onnx = weight.suffix.lower() == ".onnx"
     if not onnx:
         if not script.strip():
@@ -111,10 +120,6 @@ def create(root, mode, name, script, weight, settings, helpers=None):
         raise ValueError("Select a .ckpt, .pth, .pt or .onnx model.")
     if onnx and (script.strip() or helpers):
         raise ValueError("ONNX packages do not use Python scripts or helper folders.")
-    parent = root / "Models" / "Holes" / mode
-    dest = parent / name
-    if dest.exists():
-        raise ValueError("This package already exists. Use a new version name.")
     cfg = dict(
         settings, name=name, framework="onnx" if onnx else "pytorch", task=MODES[mode]
     )
@@ -204,3 +209,42 @@ def test_model(home, mode, root, device=None):
         home / "Approved" / f"{root.parent.name}.json", dict(mode=mode, name=root.name)
     )
     return used
+
+
+def prepare_conversion(home, source, target, name):
+    if not (source / "config.json").is_file():
+        raise ValueError(
+            "Select a package folder containing config.json, model.py and its checkpoint."
+        )
+    if home.resolve().is_relative_to(source.resolve()):
+        raise ValueError(
+            "Select a dedicated model folder outside the application's parent directories."
+        )
+    cfg = db.read(source / "config.json")
+    if cfg.get("framework", "pytorch") != "pytorch":
+        raise ValueError("Select a PyTorch package with model.py and a checkpoint.")
+    mode = next((m for m, task in MODES.items() if task == cfg.get("task")), None)
+    if not mode:
+        raise ValueError(
+            "Expected semantic_segmentation or instance_segmentation in config.json."
+        )
+    dest = destination(target, mode, name)
+    if dest.resolve().is_relative_to(source.resolve()):
+        raise ValueError("Choose a destination outside the source package.")
+    return mode, snapshot(home, mode, source), dest
+
+
+def convert(home, mode, root, target, name, report):
+    from .package_worker import export_graph
+
+    destination(target, mode, name)
+    verify(home, mode, root, approved=False)
+    if db.read(root / "config.json").get("framework", "pytorch") != "pytorch":
+        raise ValueError("Only PyTorch packages can be converted.")
+    with tempfile.TemporaryDirectory(dir=home, prefix=".export-") as temp:
+        report("Exporting on CPU and comparing PyTorch with ONNX Runtime…")
+        graph = Path(temp) / "model.onnx"
+        settings = export_graph(root, mode, graph)
+        verify(home, mode, root, approved=False)
+        report("Saving verified ONNX package…")
+        return create(target, mode, name, "", graph, settings)

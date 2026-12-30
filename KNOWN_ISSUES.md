@@ -6,6 +6,7 @@ The original review covered commit `67dac38`. Start Windows testing with a dispo
 
 | Priority | Limitation | What to do |
 |---|---|---|
+| Medium | Some models cannot be traced or produce different scores or mask pixels after conversion. | Keep the PyTorch package and review **Copy details**. See [conversion checks](docs/ONNX.md#convert-a-pytorch-package-in-models). |
 | Medium | ONNX requires one embedded-weight graph with one float32 NCHW input. SAM remains PyTorch-only. Windows GPU execution needs hardware validation. | Follow the [ONNX guide](docs/ONNX.md) and verify the provider in Test Model. |
 | High | Custom Python runs with your account permissions. A dummy prediction cannot verify safety or accuracy. | Review all files, restrict share writes, and check predictions on real images before approving. |
 | Medium | Each tested version consumes local disk, including copies from failed tests. Dependencies for model scripts must be installed explicitly. | Maintain the Python environment manually and retain the versions used by existing projects. |

@@ -1,6 +1,6 @@
 # Custom hole models
 
-For exported graphs, follow the [ONNX setup and deployment guide](ONNX.md). The Python interfaces below apply to PyTorch packages.
+To convert a checkpoint package from the app, use [Models → Convert to ONNX](ONNX.md#convert-a-pytorch-package-in-models). For exported graphs, follow the [ONNX setup and deployment guide](ONNX.md). The Python interfaces below apply to PyTorch packages.
 
 ## Administrator reference folders
 

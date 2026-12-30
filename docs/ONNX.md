@@ -25,7 +25,26 @@ py -3.10 -m pip download --only-binary=:all: -d wheels-onnx/cpu onnxruntime==1.2
 
 For GPU, substitute `wheels-onnx/cuda` and `onnxruntime-gpu==1.23.2`. Transfer the entire wheels-onnx directory beside Install-ONNX.cmd. Its presence switches the installer to offline mode. Prepare the base app environment separately.
 
-## Deploy a model
+## Convert a PyTorch package in Models
+
+On the conversion PC install the AI environment and any imports required by your [PyTorch package](MODEL_PACKAGES.md). Close the app and run this once from the checkout.
+
+```powershell
+.\Install-ONNX.cmd export
+```
+
+This adds ONNX 1.19.1 and keeps the GPU runtime if present. Otherwise it installs the CPU runtime. To use CUDA for inference on a fresh installation, run `.\Install-ONNX.cmd cuda` first. For offline setup add `onnx==1.19.1` to the matching wheel download command above. Conversion always runs on CPU, including on CUDA workstations.
+
+1. Open **Models** and select a custom package, then choose **Convert to ONNX**. You can also browse directly to a folder containing `config.json`, `model.py`, the referenced `.ckpt`, `.pt` or `.pth` and its helpers. The app reads the task, architecture, state dictionary key and prefix from the configuration.
+2. Choose a new name and a local or common destination. Local is the default. Select **Review conversion**. Check the source path, package ID and output folder. Only confirm if you trust all Python files. They run with your Windows permissions.
+3. Wait for the comparison to finish. A successful conversion creates `model.onnx` and `config.json` in `Models/Holes/<Semantic or Instance>/<new name>`. The original package is preserved. Existing destinations are refused.
+4. Reopen **Models** and use **Test Model** on the new package before annotation. Compare predictions on representative images, particularly small holes and panel edges. Each workstation approves its own copy.
+
+The worker exports opset 17 with one float32 RGB input of shape `[1,3,512,512]`. It checks the graph and compares PyTorch and ONNX Runtime predictions on a deterministic noise tile, a black tile and a white tile. Semantic probabilities and instance scores use absolute tolerance 0.00001 and relative tolerance 0.0001. Instance masks must agree at every pixel after thresholding above 0.5 and differ by at most 1/255 before thresholding. These checks cannot establish accuracy on real photographs.
+
+A custom NumPy preprocessing hook must match the configured RGB normalization on all three tiles. Tensor-based postprocessing is traced into the graph. Data-dependent Python branches, unsupported operators, external weights or differences in detection order can prevent conversion. Use **Copy details** to inspect the failure. A failed conversion leaves the original available and creates no live ONNX package.
+
+## Deploy an existing ONNX file
 
 1. Export a **single .onnx file with embedded weights** on the training computer. Use one float32 RGB input in NCHW order. The app supplies a batch of shape `[1,3,512,512]`. Dynamic dimensions are allowed when they accept this shape. Graphs needing external weight files, additional inputs or custom operator libraries are unsupported.
 2. Open **Models → Create Model Package**, choose the detection type and select the .onnx file. The dialog switches to ONNX settings. Match training preprocessing and the exported output names. Supplying Python code is unnecessary and Python files are rejected in ONNX packages.
@@ -61,4 +80,4 @@ Use a development environment with the repository's PyTorch stack, ONNX and ONNX
 .\.venv\Scripts\python.exe examples\export_unet_onnx.py .\VerifiedUNet
 ```
 
-The [export script](../examples/export_unet_onnx.py) builds the example U-Net, loads its Lightning-style state dictionary strictly, exports opset 17 logits and compares probabilities with PyTorch on a deterministic RGB tile before writing model.onnx and config.json. Use `--checkpoint` for a matching architecture and checkpoint layout. Other networks require their own architecture and export wrapper on the training machine. Validate with representative images before production use.
+The [export script](../examples/export_unet_onnx.py) builds the example U-Net, loads its Lightning-style state dictionary strictly, exports opset 17 logits and compares probabilities with PyTorch on a deterministic RGB tile before writing model.onnx and config.json. Use `--checkpoint` for a matching architecture and checkpoint layout. For compatible custom packages, use Convert to ONNX in Models. Other networks may require their own export wrapper on the training machine. Validate with representative images before production use.

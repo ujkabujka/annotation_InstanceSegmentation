@@ -193,6 +193,130 @@ class CreatePackage(QDialog):
         self.accept()
 
 
+class ConvertPackage(QDialog):
+    def __init__(self, window, selected):
+        super().__init__(window)
+        self.setWindowTitle("Convert to ONNX")
+        self.setMinimumWidth(720)
+        box = QVBoxLayout(self)
+        intro = QLabel(
+            "Select the package folder containing config.json, model.py and the checkpoint. "
+            "Conversion creates a separate ONNX package and keeps the original files."
+        )
+        intro.setWordWrap(True)
+        box.addWidget(intro)
+        form = QFormLayout()
+        box.addLayout(form)
+        row = QHBoxLayout()
+        self.source = QLineEdit()
+        self.source.setPlaceholderText("PyTorch package folder")
+        row.addWidget(self.source, 1)
+        button(row, "Browse…", self.browse)
+        form.addRow("Source folder", row)
+        self.name = QLineEdit()
+        form.addRow("New package name", self.name)
+        self.source.textChanged.connect(self.suggest_name)
+        if selected:
+            self.source.setText(selected)
+        self.destination = QComboBox()
+        self.destination.addItem(f"Local · {window.home}", str(window.home))
+        if window.common:
+            self.destination.addItem(f"Common · {window.common}", str(window.common))
+        form.addRow("Save to", self.destination)
+        tip = QLabel(
+            "Requires PyTorch and Install-ONNX.cmd export. The app compares both models "
+            "on three 512 × 512 RGB tiles using the CPU before saving."
+        )
+        tip.setWordWrap(True)
+        box.addWidget(tip)
+        actions = QHBoxLayout()
+        box.addLayout(actions)
+        actions.addStretch()
+        button(actions, "Cancel", self.reject)
+        button(actions, "Review conversion", self.confirm, True).setDefault(True)
+
+    def browse(self):
+        path = QFileDialog.getExistingDirectory(self, "Choose PyTorch package folder")
+        if path:
+            self.source.setText(path)
+
+    def suggest_name(self, source):
+        self.source.setToolTip(source)
+        if not self.name.isModified():
+            self.name.setText(
+                Path(source.strip()).name[:95] + "_ONNX" if source.strip() else ""
+            )
+
+    def confirm(self):
+        if not self.source.text().strip() or not self.name.text().strip():
+            QMessageBox.warning(
+                self,
+                "Check conversion",
+                "Choose a source folder and a new package name.",
+            )
+            return
+        self.args = (
+            Path(self.source.text().strip()),
+            Path(self.destination.currentData()),
+            self.name.text().strip(),
+        )
+        self.accept()
+
+
+def convert_package(window, dialog, selected):
+    form = ConvertPackage(window, selected)
+
+    def submit():
+        if not form.exec():
+            return
+        dialog.accept()
+        source, target, name = form.args
+
+        def authorize(info):
+            mode, root, dest = info
+            prompt = QMessageBox(window)
+            prompt.setWindowTitle("Trust and convert model?")
+            prompt.setTextFormat(Qt.PlainText)
+            prompt.setText(
+                f"Run Python from {source} to convert this {mode.lower()} model?\n\n"
+                f"SHA-256 package ID\n{root.parent.name}\n\nSave to\n{dest}\n\n"
+                "The worker has your Windows account permissions. Only continue if you trust "
+                "model.py and every helper. Conversion does not approve either package."
+            )
+            prompt.setStandardButtons(QMessageBox.Yes | QMessageBox.Cancel)
+            prompt.setDefaultButton(QMessageBox.Cancel)
+            if prompt.exec() != QMessageBox.Yes:
+                return
+
+            def converted(path):
+                QMessageBox.information(
+                    window,
+                    "ONNX package created",
+                    f"PyTorch and ONNX matched on three test tiles.\n{path}\n\n"
+                    f"Open Models, select {path.name} and choose Test Model to enable it. "
+                    "Verify predictions on real images before using the whole project.",
+                )
+                window.refresh()
+
+            window.work(
+                "Converting to ONNX…",
+                lambda report: packages.convert(
+                    window.home, mode, root, target, name, report
+                ),
+                converted,
+                submit,
+            )
+
+        window.work(
+            "Verifying PyTorch package…",
+            lambda _: packages.prepare_conversion(window.home, source, target, name),
+            authorize,
+            submit,
+        )
+
+    submit()
+
+
 def package_controls(window, dialog, box):
     box.addWidget(
         QLabel("Custom packages · Test a version before using it for annotation")
@@ -285,5 +409,10 @@ def package_controls(window, dialog, box):
             authorize,
         )
 
+    def convert():
+        selected = choices.currentData()
+        convert_package(window, dialog, selected[1] if selected else "")
+
     button(row, "Create Model Package…", create)
+    button(row, "Convert to ONNX…", convert)
     button(row, "Test Model", test, True).setEnabled(choices.count() > 0)

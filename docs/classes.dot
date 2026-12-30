@@ -9,6 +9,8 @@ digraph Architecture {
  Canvas [label="{Canvas  ·  QGraphicsView|im, shape_cache, cells, history\l|index_regions()   commit()   undo()\l}",fillcolor="#114136",color="#66dab2"]
  Navigator [label="{Navigator  ·  QWidget|thumb, inverse, c\l|paintEvent()   mousePressEvent()\l}",fillcolor="#114136",color="#66dab2"]
  RunModel [label="{RunModel  ·  QDialog|model, scope, panel\l|accept()   reject()\l}"]
+ ConvertPackage [label="{ConvertPackage  ·  QDialog|source, name, destination\l|browse()   confirm()\l}"]
+ Window -> ConvertPackage [style=dashed,label=" opens"]
  CreatePackage [label="{CreatePackage  ·  QDialog|script, helpers, graph_settings\l|update_format()   confirm()\l}"]
  ThumbnailLoader [label="{ThumbnailLoader  ·  QObject|ready(index, image, angle)\l|load()\l}"]
  InferenceDialog [label="{InferenceDialog  ·  QDialog|control, message\l|toggle()   reject()\l}"]

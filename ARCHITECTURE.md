@@ -10,6 +10,8 @@ The main window schedules scan, creation, inference and transfer on one backgrou
 
 CreatePackage writes custom source and weights to a new version folder. The catalog reads filenames only. Test Model stages a hashed snapshot, asks for trust and starts a separate Python process. Only a successful test writes a local approval record. Custom inference verifies the approved snapshot, starts a worker per model run and sends RGB tiles through a pipe. The worker dispatches to the PyTorch script or OnnxModel according to the verified framework field. OnnxModel reuses a single session across tiles and images. The worker returns numerical arrays for the existing reconstruction paths. Semantic reconstruction keeps a rolling 512-row window and extracts contours from a single final byte mask. See [model packages](docs/MODEL_PACKAGES.md) for the interface and trust boundary.
 
+ConvertPackage selects a PyTorch package and a new local or common name. Task snapshots the source before asking for trust. A separate CPU worker loads the verified version, traces its outputs and checks three tiles through OnnxModel. Only a successful comparison proceeds to staged package creation. Test Model remains a separate approval step.
+
 The share uses exclusive project-directory creation and a reservation marker. Only completed transfers update the revision pointer. Image bytes are compared by SHA-256, and JSON is read back. No shared editing database or project browser is needed. Administrative mode is the default. Share administrators must configure filesystem access independently.
 
 Diagram sources are [classes.dot](docs/classes.dot) and [pipeline.dot](docs/pipeline.dot). Regenerate each with Graphviz, for example `dot -Tsvg docs/classes.dot -o docs/classes.svg`.
