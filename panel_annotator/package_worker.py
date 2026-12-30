@@ -1,4 +1,4 @@
-"""One spawned process per custom model job. Only exchange numeric buffers."""
+"""One spawned process per custom model job. Exchange numeric buffers or JSON."""
 
 import importlib
 import io
@@ -14,7 +14,7 @@ import numpy as np
 from .semantic import output_settings
 
 
-def load_model(root, cfg, device):
+def build_model(root, cfg):
     import torch
 
     # Support both "from .layers ..." and existing "from layers ..." scripts.
@@ -28,8 +28,13 @@ def load_model(root, cfg, device):
     model = factory(arch.get("parameters", {}))
     if not isinstance(model, torch.nn.Module):
         raise TypeError("build_model must return torch.nn.Module")
-    ck = cfg["checkpoint"]
-    state = torch.load(root / ck["file"], map_location="cpu", weights_only=True)
+    return module, model
+
+
+def checkpoint_state(state, ck):
+    """Use exactly the same key and prefix rules for inspection and loading."""
+    if not isinstance(state, dict):
+        raise ValueError("Expected a PyTorch state dictionary or Lightning checkpoint.")
     key = ck.get("state_dict_key", "auto")
     if key == "auto":
         key = next(
@@ -44,12 +49,24 @@ def load_model(root, cfg, device):
         if key not in state:
             raise ValueError(f"Checkpoint is missing key {key}")
         state = state[key]
+    if not isinstance(state, dict) or not all(isinstance(k, str) for k in state):
+        raise ValueError("Expected a state dictionary with named tensors.")
     prefix = ck.get("remove_prefix", "")
     if prefix:
         stripped = {k.removeprefix(prefix): v for k, v in state.items()}
         if len(stripped) != len(state):
             raise ValueError("Prefix removal produced duplicate keys")
         state = stripped
+    return state, key
+
+
+def load_model(root, cfg, device):
+    import torch
+
+    module, model = build_model(root, cfg)
+    ck = cfg["checkpoint"]
+    raw = torch.load(root / ck["file"], map_location="cpu", weights_only=True)
+    state, _ = checkpoint_state(raw, ck)
     model.load_state_dict(state, strict=True)
     return module, model.eval().to(device)
 
@@ -160,10 +177,16 @@ def predict(module, model, cfg, mode, device, image):
     return [v.cpu().numpy() for v in result]
 
 
-def worker(conn, root, mode, device, export_to):
+def worker(conn, root, mode, device, export_to, inspection):
     sys.dont_write_bytecode = True
     os.environ.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     try:
+        if inspection is not None:
+            from .checkpoint import inspect_file
+
+            result = inspect_file(root, compare=inspection)
+            conn.send_bytes(b"OK" + json.dumps(result, allow_nan=False).encode())
+            return
         cfg = json.loads((root / "config.json").read_text(encoding="utf8"))
         if export_to is not None:
             from .onnx_export import export
@@ -206,10 +229,12 @@ def serve(conn, predict_tile, device):
 
 
 @contextmanager
-def connection(root, mode, device, export_to=None):
+def connection(root, mode, device, export_to=None, *, inspection=None):
     ctx = multiprocessing.get_context("spawn")
     parent, child = ctx.Pipe()
-    proc = ctx.Process(target=worker, args=(child, root, mode, device, export_to))
+    proc = ctx.Process(
+        target=worker, args=(child, root, mode, device, export_to, inspection)
+    )
     proc.start()
     child.close()
 

@@ -98,6 +98,16 @@ If `model.py` defines `postprocess`, it must return final probabilities. It may 
 - **Semantic** accepts the [outputs above](#semantic-outputs) and extracts one 512 × 512 hole map. Without a hook, a tensor, dictionary with `logits`, or object with `.logits` is accepted. For lower resolution Hugging Face SegFormer logits set `resize` to true. Bilinear interpolation uses `align_corners=False`. Select `sigmoid` for binary logits, `none` for probabilities, or `softmax` plus a zero-based `channel` (default 1) for multiclass logits. Match the training normalization.
 - **Instance** uses `"task": "instance_segmentation"`. Return a dictionary with `scores` of shape N and `masks` of shape N × 512 × 512 or N × 1 × 512 × 512. A one-item list of this dictionary also works. Scores and masks must already be probabilities in [0, 1]. Wrap networks that expect lists of inputs inside a module that accepts a batch tensor. The existing instance merger handles tile overlaps.
 
+## Checkpoint inspection
+
+**Models → Checkpoint Inspector** reads the selected checkpoint with PyTorch's restricted weights-only loader and meta tensors in a worker process. Use trusted files. Lightning metadata may include epoch, global step, version and nested hyperparameters. Plain state dictionaries often have no training metadata. Tensor-valued settings show their shape and dtype. If a custom object prevents restricted loading, export a plain tensor dictionary with simple settings from the trusted training environment.
+
+For comparison, keep the checkpoint beside the package's `model.py`, `config.json` and helpers. The config must name the selected file. The inspector uses the same state dictionary key and prefix removal as **Test Model**. Search original or normalized names and hover over a layer key to see its original spelling. An invalid key or duplicate name after prefix removal triggers a warning when raw keys can be recovered.
+
+The comparison uses a verified local snapshot. Confirm only trusted scripts. A factory can execute arbitrary Python during construction. The inspector never calls `load_state_dict` or `forward` and creates no approval. **Missing** means a model key has no saved tensor. **Unexpected** means a saved tensor has no matching model key. **Shape mismatch** means the name matches but dimensions differ. If many keys are missing, check prefixes before editing layer sizes. Matching names and shapes alone cannot validate preprocessing, class order or prediction accuracy.
+
+![Synthetic U-Net checkpoint showing incompatible input and output dimensions](checkpoint-inspector.png)
+
 ## Compatibility and trust
 
 The loader uses strict PyTorch keys and `weights_only=True`. Auto detection checks `state_dict`, `model_state_dict`, `model`, then the raw dictionary. Specify a top-level key when necessary. Use an empty prefix for unprefixed keys. If safe loading rejects a Lightning checkpoint containing custom objects, export a plain state dictionary from your trusted training environment. Full pickled models are unsupported.

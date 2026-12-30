@@ -4,7 +4,7 @@ import traceback
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QLockFile, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QLockFile, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QImageReader, QPixmap, QTransform
 from PySide6.QtWidgets import (
     QApplication,
@@ -32,6 +32,7 @@ from . import inference, packages
 from . import storage as db
 from .editor import Editor, button
 from .package_dialog import package_controls
+from .tile_view import TilePreview
 
 
 class InferenceDialog(QDialog):
@@ -41,14 +42,43 @@ class InferenceDialog(QDialog):
         layout = QVBoxLayout(self)
         self.message = QLabel(title)
         layout.addWidget(self.message)
-        progress = QProgressBar()
-        progress.setRange(0, 0)
-        layout.addWidget(progress)
+        self.preview = TilePreview()
+        self.preview.hide()
+        layout.addWidget(self.preview, 1)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        layout.addWidget(self.progress)
         actions = QHBoxLayout()
         layout.addLayout(actions)
         self.pause_button = button(actions, "Pause", self.toggle)
         self.stop_button = button(actions, "Stop", self.reject)
 
+    @Slot(object)
+    def show_plan(self, plan):
+        self.preview.set_plan(plan)
+        self.progress.setRange(0, len(plan.rectangles) if plan else 0)
+        self.progress.setValue(0)
+        if plan and self.preview.isHidden():
+            self.preview.show()
+            available = self.screen().availableGeometry()
+            self.resize(
+                min(780, available.width() - 60), min(720, available.height() - 100)
+            )
+            self.move(available.center() - self.rect().center())
+
+    @Slot(int, bool)
+    def tile_status(self, done, active):
+        self.preview.set_status(done, active)
+        self.progress.setValue(done)
+        if (
+            not active
+            and not self.control.active.is_set()
+            and not self.control.stopped.is_set()
+        ):
+            self.message.setText("Paused at tile boundary")
+
+    @Slot(str)
     def setLabelText(self, text):
         if self.control.active.is_set() and not self.control.stopped.is_set():
             self.message.setText(text)
@@ -72,11 +102,17 @@ class InferenceDialog(QDialog):
 
 class Task(QThread):
     report = Signal(str)
+    plan = Signal(object)
+    tile = Signal(int, bool)
 
     def __init__(self, fn, interruptible=False):
         super().__init__()
         self.fn = fn
-        self.control = inference.JobControl(self.report.emit) if interruptible else None
+        self.control = (
+            inference.JobControl(self.report.emit, self.plan.emit, self.tile.emit)
+            if interruptible
+            else None
+        )
         self.error = None
 
     def run(self):
@@ -290,14 +326,16 @@ class Window(QMainWindow):
         self.manager()
         QTimer.singleShot(0, self.refresh)
 
-    def work(self, title, fn, done, failed=None, *, interruptible=False):
+    def work(self, title, fn, done, failed=None, *, interruptible=False, owner=None):
         if self.task:
             return
         task = self.task = Task(fn, interruptible)
         if task.control:
             self.busy = InferenceDialog(self, title, task.control)
+            task.plan.connect(self.busy.show_plan)
+            task.tile.connect(self.busy.tile_status)
         else:
-            self.busy = QProgressDialog(title, "", 0, 0, self)
+            self.busy = QProgressDialog(title, "", 0, 0, owner or self)
             self.busy.setCancelButton(None)
         self.busy.setWindowTitle("Panel Annotator")
         self.busy.setWindowModality(Qt.ApplicationModal)
@@ -314,7 +352,7 @@ class Window(QMainWindow):
             task.deleteLater()
             self.last_error = task.error
             if task.error:
-                error = QMessageBox(self)
+                error = QMessageBox(owner or self)
                 error.setIcon(QMessageBox.Warning)
                 error.setWindowTitle(title)
                 error.setTextFormat(Qt.PlainText)

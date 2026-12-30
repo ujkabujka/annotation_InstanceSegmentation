@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 
@@ -16,12 +17,45 @@ class InferenceStopped(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class TilePlan:
+    filename: str
+    width: int
+    height: int
+    rotation: int
+    preview: np.ndarray
+    panel: tuple
+    rectangles: tuple
+
+
 class JobControl:
-    def __init__(self, report):
+    def __init__(self, report, show_plan=None, tile_status=None):
+        self.show_plan = show_plan
+        self.tile_status = tile_status
         self.report = report
         self.active = Event()
         self.active.set()
         self.stopped = Event()
+
+    def preview(self, im, rgb, panel):
+        if self.show_plan is None:
+            return
+        self.check()
+        h, w = rgb.shape[:2]
+        scale = min(1, 1024 / max(w, h))
+        size = max(1, round(w * scale)), max(1, round(h * scale))
+        small = cv2.resize(rgb, size, interpolation=cv2.INTER_AREA)
+        self.show_plan(
+            TilePlan(
+                im["filename"],
+                w,
+                h,
+                im.get("rotation", 270 if w > h else 0),
+                small,
+                tuple(map(tuple, panel.tolist())),
+                tuple(tile_rectangles(rgb.shape, panel)),
+            )
+        )
 
     def stop(self):
         self.stopped.set()
@@ -86,26 +120,35 @@ def starts(n):
     return [*range(0, last, 384), last]
 
 
-def tiles(rgb, panel):
+def tile_rectangles(shape, panel):
+    """Native (x, y, width, height) for both inference and the preview."""
+    height, width = shape[:2]
     x, y, w, h = cv2.boundingRect(panel)
     for j in starts(h):
         for i in starts(w):
-            a, b = (
-                min(x + i, max(0, rgb.shape[1] - 512)),
-                min(y + j, max(0, rgb.shape[0] - 512)),
-            )
-            crop = rgb[b : b + 512, a : a + 512]
-            m, n = crop.shape[:2]
-            yield (
-                a,
-                b,
-                m,
-                n,
-                cv2.copyMakeBorder(crop, 0, 512 - m, 0, 512 - n, cv2.BORDER_REPLICATE),
-            )
+            a = min(x + i, max(0, width - 512))
+            b = min(y + j, max(0, height - 512))
+            yield a, b, min(512, width - a), min(512, height - b)
 
 
-def reconstruct(rgb, panel, predict, *, threshold=None):
+def tiles(rgb, panel, progress=None):
+    for index, (x, y, w, h) in enumerate(tile_rectangles(rgb.shape, panel)):
+        if progress:
+            progress(index, True)
+        crop = rgb[y : y + h, x : x + w]
+        yield (
+            x,
+            y,
+            h,
+            w,
+            cv2.copyMakeBorder(crop, 0, 512 - h, 0, 512 - w, cv2.BORDER_REPLICATE),
+        )
+        # Only a fully consumed tile counts, including all detections and blending.
+        if progress:
+            progress(index + 1, False)
+
+
+def reconstruct(rgb, panel, predict, *, threshold=None, progress=None):
     """Flush rows once no later tile can contribute to them. Keep full precision
     through blending and emit a byte mask when probabilities aren't requested.
     """
@@ -126,7 +169,7 @@ def reconstruct(rgb, panel, predict, *, threshold=None):
                 buffer[-rows:] = 0
 
     top = None
-    for x, y, h, w, tile in tiles(rgb, panel):
+    for x, y, h, w, tile in tiles(rgb, panel, progress):
         if top is not None and y != top:
             flush(y - top)
         top = y
@@ -325,19 +368,19 @@ def stitch_masks(candidates):
     return groups
 
 
-def instance_regions(rgb, panel, model, tensor, threshold):
+def instance_regions(rgb, panel, model, tensor, threshold, progress=None):
     def detect(tile):
         result = model([tensor(tile)])[0]
         for score, mask in zip(result["scores"], result["masks"]):
             if score.item() >= threshold:
                 yield score.item(), (mask[0] > 0.5).byte().cpu().numpy()
 
-    return merge_instances(rgb, panel, detect)
+    return merge_instances(rgb, panel, detect, progress)
 
 
-def merge_instances(rgb, panel, detect):
+def merge_instances(rgb, panel, detect, progress=None):
     candidates = []
-    for x, y, h, w, tile in tiles(rgb, panel):
+    for x, y, h, w, tile in tiles(rgb, panel, progress):
         for score, mask in detect(tile):
             binary = mask[:h, :w]
             a, b, m, n = cv2.boundingRect(binary)
@@ -371,10 +414,11 @@ def run(folder, project, report, device=None, *, checkpoint=True):
         context = torch.inference_mode()
 
     def batch(stage, process):
-        nonlocal current, tile_number
+        nonlocal current
         for i, im in enumerate(images):
             current = f"{stage}   {i + 1} / {len(images)}"
-            tile_number = 0
+            if isinstance(report, JobControl) and report.show_plan:
+                report.show_plan(None)
             report(current)
             process(im)
             if isinstance(report, JobControl):
@@ -383,12 +427,15 @@ def run(folder, project, report, device=None, *, checkpoint=True):
                 dump(folder / "project.json", project)
 
     current = ""
-    tile_number = 0
 
-    def tile_progress():
-        nonlocal tile_number
-        tile_number += 1
-        report(f"{current}   ·   Tile {tile_number}")
+    def tile_progress(done, active):
+        if active:
+            report(f"{current}   ·   Tile {done + 1}")
+        if isinstance(report, JobControl):
+            if report.tile_status:
+                report.tile_status(done, active)
+            if not active:
+                report.check()
 
     def rgb(im):
         bind_original(folder, im)
@@ -438,29 +485,26 @@ def run(folder, project, report, device=None, *, checkpoint=True):
             packages.verify(folder.parent.parent, opts["mode"], root)
             with session(root, opts["mode"], worker_device) as (infer, used):
 
-                def custom_predict(tile):
-                    tile_progress()
-                    return infer(tile)
-
                 def detect(tile):
-                    scores, masks = custom_predict(tile)
+                    scores, masks = infer(tile)
                     for score, mask in zip(scores, masks):
                         if score >= opts["threshold"]:
                             yield float(score), (mask > 0.5).astype(np.uint8)
 
                 def regions(rgb, panel):
                     if instance:
-                        return merge_instances(rgb, panel, detect)
+                        return merge_instances(rgb, panel, detect, tile_progress)
                     return semantic_regions(
                         rgb,
                         panel,
-                        lambda tile: custom_predict(tile)[0],
+                        lambda tile: infer(tile)[0],
                         opts["threshold"],
+                        tile_progress,
                     )
 
                 batch(
                     f"Custom hole detection · {used.upper()}",
-                    lambda im: apply_holes(im, rgb, regions, opts),
+                    lambda im: apply_holes(im, rgb, regions, opts, report),
                 )
             return ""
         if instance:
@@ -479,7 +523,6 @@ def run(folder, project, report, device=None, *, checkpoint=True):
         model = load(build, opts["model"], device)
 
         def tensor(tile):
-            tile_progress()
             return torch.from_numpy(tile).permute(2, 0, 1).to(device).float() / 255
 
         def predict(tile):
@@ -487,22 +530,29 @@ def run(folder, project, report, device=None, *, checkpoint=True):
 
         def regions(image, panel):
             if instance:
-                return instance_regions(image, panel, model, tensor, opts["threshold"])
-            return semantic_regions(image, panel, predict, opts["threshold"])
+                return instance_regions(
+                    image, panel, model, tensor, opts["threshold"], tile_progress
+                )
+            return semantic_regions(
+                image, panel, predict, opts["threshold"], tile_progress
+            )
 
-        batch("Hole detection", lambda im: apply_holes(im, rgb, regions, opts))
+        batch("Hole detection", lambda im: apply_holes(im, rgb, regions, opts, report))
     return ""
 
 
-def semantic_regions(rgb, panel, predict, threshold):
-    mask = reconstruct(rgb, panel, predict, threshold=threshold)
+def semantic_regions(rgb, panel, predict, threshold, progress=None):
+    mask = reconstruct(rgb, panel, predict, threshold=threshold, progress=progress)
     return list(contours(mask, panel))
 
 
-def apply_holes(im, rgb, regions, opts):
+def apply_holes(im, rgb, regions, opts, report=None):
     if im["processed"] or not im.get("pending_holes", True):
         return
-    rs = regions(rgb(im), panel_of(im))
+    pixels, panel = rgb(im), panel_of(im)
+    if isinstance(report, JobControl):
+        report.preview(im, pixels, panel)
+    rs = regions(pixels, panel)
     im.pop("review", None)
     im["hole_model"] = dict(mode=opts["mode"], model=opts["model"])
     im["regions"].extend(rs)

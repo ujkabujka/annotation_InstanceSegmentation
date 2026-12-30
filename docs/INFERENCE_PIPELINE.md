@@ -9,6 +9,10 @@ Use trusted state dictionaries. PyTorch loads with weights_only=True and strict 
 5. Generated regions default to hole. Panel and hole edits are independent. Use Run pending after interruptions. There is no training, morphological cleanup or automatic splitting of touching objects.
 
 
+## Live tile display
+
+The worker derives preview rectangles and model crops from the same row-major iterator. It sends a single RGB preview with a maximum side of 1024 pixels for each processed image. Rectangle coordinates exclude synthetic padding and stay in original pixels. The display applies the photo's saved rotation to both image and overlay. Each tile becomes active before prediction and counts as complete only after its probabilities or instance masks have been consumed. Final contour extraction, merging and project saving can still take time after the last tile. Pause and stop work at tile boundaries.
+
 ## Explicit inference
 
 Run SAM and Find holes rescan the catalog and accept one image or all images. The initial mode controls automatic processing only. Explicit runs stage a copy of the project, clear only the requested layer in that copy, validate results and replace the local JSON atomically after saving a backup. A missing SAM result retains the previous image record. An exception aborts the replacement. Successful replacements reset approval. The initial automatic pass still saves each completed image independently for Run pending.

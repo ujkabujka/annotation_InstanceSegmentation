@@ -419,6 +419,14 @@ def package_controls(window, dialog, box):
         selected = choices.currentData()
         convert_package(window, dialog, selected[1] if selected else "")
 
+    def inspect():
+        from .inspector import CheckpointInspector
+
+        selected = choices.currentData()
+        source = str(Path(selected[1]) / "config.json") if selected else ""
+        CheckpointInspector(window, source).exec()
+
     button(row, "Create Model Package…", create)
+    button(row, "Checkpoint Inspector…", inspect)
     button(row, "Convert to ONNX…", convert)
     button(row, "Test Model", test, True).setEnabled(choices.count() > 0)

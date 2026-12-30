@@ -39,6 +39,15 @@ Open the common folder and browse to **Models → Examples**. The app creates th
 
 Train elsewhere, then [prepare a deployment copy](docs/MODEL_PACKAGES.md#administrator-reference-folders) with the trained weights and matching code. Keep the repository’s `examples` directory with your offline application.
 
+## Checkpoint Inspector
+
+1. Open **Models → Checkpoint Inspector**. Select a custom package in Models first to prefill its config, or browse to a trusted `.ckpt`, `.pt`, `.pth` or package `config.json`.
+2. Choose **Read checkpoint** to see saved layer names, shapes and data types. **Hyperparameters** shows available training settings and the package architecture separately. Reading the checkpoint does not import the model script.
+3. With a matching PyTorch package, click **Compare with model.py**. Review the source and trust prompt. This runs the architecture factory in a separate process with your account permissions. The inspector compares shapes without assigning weights or running inference.
+4. Review **Differences only**, search by layer name or **Copy report**. Review copied training settings for private paths or credentials before sharing. After correcting a package, use **Test Model** to check inference and approve it.
+
+See the [comparison example](docs/checkpoint-inspector.png) and [inspection limits](docs/MODEL_PACKAGES.md#checkpoint-inspection).
+
 ## ONNX hole detection
 
 **Have a PyTorch package already?** With the AI environment installed, run `.\Install-ONNX.cmd export` once. In **Models → Convert to ONNX**, select the folder containing `model.py`, `config.json` and the checkpoint. Choose a new package name, review the destination and confirm only trusted code. The app checks the export against PyTorch on CPU. Open **Models → Test Model** to enable the converted copy. See [conversion instructions and limits](docs/ONNX.md#convert-a-pytorch-package-in-models).
@@ -119,6 +128,12 @@ Start with ViT-B. **Refresh** updates the catalog. The app lists all detected SA
 3. If automatic holes are pending, use **Run pending** to resume or **Review manually** to take responsibility for that image. Changing the project threshold reruns each processed image with its recorded model. Older images without a model record use the last project model. Editing holes or approving an image locks the threshold.
 
 See [known issues and recovery](KNOWN_ISSUES.md) for the local backup and Windows checklist.
+
+### Live tile progress
+
+While finding holes, the progress dialog shows a scaled copy of the current photo at its saved rotation. Cyan outlines the panel. Dashed rectangles are pending, amber marks the tile being processed and green marks completed tiles. Overlapping rectangles are intentional. The count and percentage restart for each photo. Toggle **Show tiles** to see the photograph alone. The grid never edits the image or annotations.
+
+[View the tile preview on a synthetic panel](docs/tile-progress.png)
 
 ## First project
 
