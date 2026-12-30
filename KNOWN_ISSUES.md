@@ -12,6 +12,7 @@ The original review covered commit `67dac38`. Start Windows testing with a dispo
 | Medium | Each tested version consumes local disk, including copies from failed tests. Dependencies for model scripts must be installed explicitly. | Maintain the Python environment manually and retain the versions used by existing projects. |
 | High | Historical projects lack a trusted import checksum and may lack a reserved destination path. | Check old local originals and the selected share before opening or publishing. The first upgrade uses the current copy as its baseline. |
 | High | Checkpoint discovery checks file presence. A checkpoint can still require different layers, preprocessing, additional packages or more RAM. | Test the intended checkpoint on one image first. Start with ViT-B on CPU. SegFormer and StarDist have no inference adapter yet. |
+| Medium | Interactive SAM limits the longest input side to 2048 pixels. Candidate masks can miss fine edges or include the lifting attachment. | Zoom into the original, try a negative prompt and adjust vertices after applying. Test on the target Windows GPU. |
 | High | SAM attachment trimming and cross-tile mask matching are heuristics. Sloped edges, touching holes and inconsistent masks may produce incorrect boundaries. | Check the top edge and large holes before approval. Correcting a panel does not recompute holes. |
 | Medium | The original image, full byte mask and model can still require substantial RAM. Image decoding, saving and approval checks can pause the editor. | Test the largest photograph before processing a full batch. Pause and stop wait for the current operation to finish. |
 | Medium | Legacy records without model history use the last project model for threshold changes. The local backup holds only the latest replacement. | Use one model for consistent threshold comparisons. Save a separate VIA draft before experimenting. |
@@ -37,4 +38,6 @@ The original review covered commit `67dac38`. Start Windows testing with a dispo
 
 ## Recovery
 
-After a successful explicit model replacement, the previous project state is in `%LOCALAPPDATA%\PanelAnnotator\Projects\<name>\before-inference.json`. Close the app and copy the project directory somewhere safe. To restore the previous annotations, copy that backup over `project.json` in the same project. Reopen and verify the annotations. This restores all project state from before that run, including any earlier approval flags. Published revisions remain unchanged.
+For **Refine SAM**, **Simplify** and manual edits, use Ctrl+Z in the editor before leaving the image. These operations use the editor's in-memory undo history.
+
+After a successful **Run SAM** or **Find holes** replacement, the previous project state is in `%LOCALAPPDATA%\PanelAnnotator\Projects\<name>\before-inference.json`. Close the app and copy the project directory somewhere safe. To restore the previous annotations, copy that backup over `project.json` in the same project. Reopen and verify the annotations. This restores all project state from before that run, including any earlier approval flags. Published revisions remain unchanged.

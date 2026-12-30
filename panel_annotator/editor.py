@@ -215,6 +215,14 @@ class Editor(QWidget):
             b.setCheckable(True)
             if key:
                 QShortcut(key, self, activated=fn)
+        tools.addSpacing(14)
+        button(tools, "Draw panel", self.draw_panel)
+        button(tools, "Refine SAM…", lambda: self.ask_model("refine")).setToolTip(
+            "Refine the current image with positive and negative SAM prompts"
+        )
+        button(tools, "Simplify…", lambda: self.ask_model("simplify")).setToolTip(
+            "Preview fewer panel vertices without loading SAM"
+        )
         tools.addStretch()
         row.addWidget(c, 1)
         side = QVBoxLayout()
@@ -247,6 +255,7 @@ class Editor(QWidget):
             QShortcut(key, self, activated=fn)
         self.edit_panel = QCheckBox("Edit panel")
         self.edit_panel.toggled.connect(self.panel)
+        c.panel_requested.connect(lambda: self.edit_panel.setChecked(True))
         side.addWidget(self.edit_panel)
         side.addWidget(QLabel("Drawing category"))
         self.cat = QComboBox()
@@ -368,6 +377,20 @@ class Editor(QWidget):
         for k, b in self.tools.items():
             b.setChecked(n == k)
 
+    def draw_panel(self):
+        if self.c.im and not self.c.points:
+            self.edit_panel.setChecked(True)
+            self.tool("Polygon")
+            self.info.setText(
+                "Click vertices, then Enter to replace the panel. Esc cancels drawing."
+            )
+
+    def apply_panel(self, panel):
+        self.edit_panel.setChecked(True)
+        self.checks["panel"].setChecked(True)
+        self.tool("Select")
+        self.c.apply_panel(panel)
+
     def panel(self, on):
         if self.c.points:
             self.edit_panel.blockSignals(True)
@@ -379,7 +402,13 @@ class Editor(QWidget):
             self.checks["panel"].setChecked(True)
         self.c.panel = on
         self.was_missing = panel_of(self.c.im) is None if self.c.im else True
-        self.tool("Polygon" if on and panel_of(self.c.im) is None else "Select")
+        self.tool("Polygon" if on and self.was_missing else "Select")
+        if on and not self.was_missing:
+            self.info.setText(
+                "Drag vertices · Ctrl+click edge to add · Shift+click vertex to remove · Uncheck Edit panel for holes"
+            )
+        elif not self.unsaved:
+            self.info.clear()
 
     def category(self, name):
         self.rename_button.setEnabled(name not in ("hole", "natural"))
@@ -563,6 +592,9 @@ class Editor(QWidget):
             self.was_missing = False
             if missing:
                 self.edit_panel.setChecked(False)
+            elif self.c.tool == "Polygon":
+                self.tool("Select")
+                self.info.setText("Panel updated. Drag a vertex to adjust it.")
             if (
                 missing
                 and self.p["options"]["mode"] in ("Semantic", "Instance")

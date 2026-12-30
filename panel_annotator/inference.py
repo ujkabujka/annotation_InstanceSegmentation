@@ -264,8 +264,19 @@ def unet_probabilities(logits):
     return logits[0, 0].sigmoid()
 
 
-def sam_polygon(predictor, rgb):
-    h, w = rgb.shape[:2]
+def sam_predictor(sam, device):
+    try:
+        from segment_anything import SamPredictor, sam_model_registry
+    except ImportError as exc:
+        raise RuntimeError(
+            "Install the AI packages in this interpreter before running SAM."
+        ) from exc
+
+    size, path = sam
+    return SamPredictor(load(lambda _: sam_model_registry[size](), path, device))
+
+
+def sam_prompts(w, h):
     prompts = np.array(
         [
             [0.5, 0.5],
@@ -279,10 +290,14 @@ def sam_polygon(predictor, rgb):
             [0.97, 0.97],
         ]
     ) * [w, h]
+    return prompts, np.array([1] * 5 + [0] * 4)
+
+
+def sam_polygon(predictor, rgb):
+    h, w = rgb.shape[:2]
+    prompts, labels = sam_prompts(w, h)
     predictor.set_image(rgb)
-    masks, scores, _ = predictor.predict(
-        point_coords=prompts, point_labels=np.array([1] * 5 + [0] * 4)
-    )
+    masks, scores, _ = predictor.predict(point_coords=prompts, point_labels=labels)
     best = None
     rank = 0
     for mask, score in zip(masks, scores):
@@ -443,17 +458,7 @@ def run(folder, project, report, device=None, *, checkpoint=True):
 
     with context:
         if needs_sam:
-            try:
-                from segment_anything import SamPredictor, sam_model_registry
-            except ImportError as exc:
-                raise RuntimeError(
-                    "Install the AI packages in this interpreter before running SAM."
-                ) from exc
-
-            size, path = opts["sam"]
-            predictor = SamPredictor(
-                load(lambda _: sam_model_registry[size](), path, device)
-            )
+            predictor = sam_predictor(opts["sam"], device)
 
             def detect(im):
                 if panel_of(im) is not None or im.get("attempted"):

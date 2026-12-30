@@ -1,5 +1,5 @@
 QWidget {background:#12181f;color:#e7eff7;font: 14px "Segoe UI", "DejaVu Sans";}
-QPushButton,QLineEdit,QComboBox,QDoubleSpinBox {background:#1d2631;border:1px solid #44525f;border-radius:5px;padding:9px 12px;}
+QPushButton,QLineEdit,QComboBox,QDoubleSpinBox,QSpinBox {background:#1d2631;border:1px solid #44525f;border-radius:5px;padding:9px 12px;}
 QPushButton:hover,QPushButton:checked {background:#154256;border-color:#14d8f3;}
 QPushButton#primary {background:#19dfee;color:#091925;border:0;font-weight:bold;padding:11px 18px;}
 QPushButton#primary:hover {background:#80f6ff;}

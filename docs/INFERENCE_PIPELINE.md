@@ -9,6 +9,12 @@ Use trusted state dictionaries. PyTorch loads with weights_only=True and strict 
 5. Generated regions default to hole. Panel and hole edits are independent. Use Run pending after interruptions. There is no training, morphological cleanup or automatic splitting of touching objects.
 
 
+## Interactive SAM
+
+**Refine SAM** verifies the source and caches the chosen checkpoint. One worker encodes a copy of the photo with the longer side limited to 2048 pixels to bound memory for three output masks. The editor displays the original. Initialization retries on CPU if CUDA runs out of memory. An existing panel can supply a mask prompt. Otherwise the first prediction uses the automatic point pattern.
+
+Each subsequent prediction reuses the image embedding and supplies all user clicks with the selected candidate's 256 × 256 logits. If no candidate exists, the next click uses the original seed if available. Each nonempty, nondegenerate result contributes its largest external contour. Candidates are ordered by SAM score with no automatic area cutoffs or attachment trimming. Scores are estimates and may rank an incorrect boundary first. Switching candidates and simplifying polygons run locally without further inference. The session retains up to 30 prompt undo steps and the starting predictions. Prompts and logits are transient. Model weights never change.
+
 ## Live tile display
 
 The worker derives preview rectangles and model crops from the same row-major iterator. It sends a single RGB preview with a maximum side of 1024 pixels for each processed image. Rectangle coordinates exclude synthetic padding and stay in original pixels. The display applies the photo's saved rotation to both image and overlay. Each tile becomes active before prediction and counts as complete only after its probabilities or instance masks have been consumed. Final contour extraction, merging and project saving can still take time after the last tile. Pause and stop work at tile boundaries.

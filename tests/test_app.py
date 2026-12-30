@@ -199,7 +199,16 @@ def test_sam_and_instance_smoke():
         predictor = sam.SamPredictor(sam.sam_model_registry["vit_b"]().eval())
         result = ai.sam_polygon(predictor, rgb)
         assert result is None or result["region_attributes"]["type"] == "panel"
-        del predictor
+        from panel_annotator.refinement import PanelSession
+
+        session = PanelSession(
+            predictor, rgb, np.array([[10, 10], [490, 10], [490, 490], [10, 490]])
+        )
+        first = session.predict()
+        updated = session.predict(((120, 180, 1), (4, 3, 0)), first.choice)
+        assert len(updated.candidates) <= 3
+        assert all(c.logits.shape == (1, 256, 256) for c in updated.candidates)
+        del session, predictor
         model = maskrcnn_resnet50_fpn(
             weights=None,
             weights_backbone=None,

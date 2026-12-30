@@ -47,7 +47,25 @@ def shift(shape, dx, dy):
     return s
 
 
+def nearby_edge(shape, q, tol):
+    points = [
+        QPointF(x, y) for x, y in zip(shape["all_points_x"], shape["all_points_y"])
+    ]
+    nearest = None
+    for k, end in enumerate(points):
+        a = points[k - 1]
+        d = end - a
+        length_sq = QPointF.dotProduct(d, d)
+        t = QPointF.dotProduct(q - a, d) / length_sq if length_sq else 0
+        delta = q - a - d * min(1, max(0, t))
+        distance = hypot(delta.x(), delta.y())
+        if distance < tol:
+            nearest, tol = k, distance
+    return nearest
+
+
 class Canvas(QGraphicsView):
+    panel_requested = Signal()
     changed = Signal()
     moved = Signal()
     notice = Signal(str)
@@ -110,7 +128,22 @@ class Canvas(QGraphicsView):
     def set_tool(self, tool):
         self.cancel()
         self.tool = tool
+        self.select_panel()
         self.setFocus()
+
+    def select_panel(self):
+        if (
+            self.panel
+            and self.im
+            and self.tool == "Select"
+            and "panel" not in self.hidden
+        ):
+            self.selected = {
+                i
+                for i, r in enumerate(self.im["regions"])
+                if r["region_attributes"]["type"] == "panel"
+            }
+            self.viewport().update()
 
     def index_regions(self):
         """Shapes are replaced on edit. Reuse only geometry still in this image."""
@@ -154,6 +187,7 @@ class Canvas(QGraphicsView):
         self.im.update(regions=rs, approved=False, changes=self.im["changes"] + 1)
         self.index_regions()
         self.cancel()
+        self.select_panel()
         self.changed.emit()
 
     def undo(self, redo=False):
@@ -268,7 +302,23 @@ class Canvas(QGraphicsView):
                 self.drag = ("draw", q, None, None)
         else:
             area = QRectF(q.x() - tol, q.y() - tol, 2 * tol, 2 * tol)
-            for i, cat, path in reversed(list(self.visible(area))):
+            hits = list(self.visible(area))
+            if not self.panel and not self.hide_all and not e.modifiers():
+                # Holes on the boundary retain priority over panel selection.
+                if not any(
+                    cat != "panel" and path.contains(q) for _, cat, path in hits
+                ):
+                    for i, cat, _ in hits:
+                        if (
+                            cat == "panel"
+                            and nearby_edge(
+                                self.im["regions"][i]["shape_attributes"], q, tol
+                            )
+                            is not None
+                        ):
+                            self.panel_requested.emit()
+                            return
+            for i, cat, path in reversed(hits):
                 if (cat == "panel") != self.panel:
                     continue
                 s = self.im["regions"][i]["shape_attributes"]
@@ -289,26 +339,16 @@ class Canvas(QGraphicsView):
                                 self.drag = ("vertex", q, i, k)
                             return
                     if e.modifiers() & Qt.ControlModifier:
-                        v = deepcopy(s)
-
-                        def dist(j):
-                            a = QPointF(
-                                s["all_points_x"][j - 1], s["all_points_y"][j - 1]
-                            )
-                            b = QPointF(s["all_points_x"][j], s["all_points_y"][j])
-                            d = b - a
-                            t = QPointF.dotProduct(q - a, d) / max(
-                                1, QPointF.dotProduct(d, d)
-                            )
-                            return (q - a - d * min(1, max(0, t))).manhattanLength()
-
-                        k = min(range(len(v["all_points_x"])), key=dist)
-                        if dist(k) < tol:
+                        k = nearby_edge(s, q, tol)
+                        if k is not None:
+                            v = deepcopy(s)
                             v["all_points_x"].insert(k, round(q.x()))
                             v["all_points_y"].insert(k, round(q.y()))
                             self.replace(i, v)
                             return
-                if path.contains(q):
+                if path.contains(q) or (
+                    cat == "panel" and nearby_edge(s, q, tol) is not None
+                ):
                     if e.modifiers() & Qt.ControlModifier:
                         self.selected.symmetric_difference_update({i})
                     else:
@@ -326,6 +366,10 @@ class Canvas(QGraphicsView):
 
     def replace(self, i, s):
         rs = self.im["regions"].copy()
+        if rs[i]["shape_attributes"] == s:
+            self.preview = self.drag = None
+            self.viewport().update()
+            return
         rs[i] = dict(rs[i], shape_attributes=s)
         self.commit(rs)
 
@@ -411,14 +455,18 @@ class Canvas(QGraphicsView):
                 [(round(p.x()), round(p.y())) for p in self.points],
                 "panel" if self.panel else self.category,
             )
-            self.commit(
-                [
-                    s
-                    for s in self.im["regions"]
-                    if not self.panel or s["region_attributes"]["type"] != "panel"
-                ]
-                + [r]
-            )
+            if self.panel:
+                self.points.clear()
+                self.apply_panel(r)
+            else:
+                self.commit(self.im["regions"] + [r])
+
+    def apply_panel(self, panel):
+        for i, r in enumerate(self.im["regions"]):
+            if r["region_attributes"]["type"] == "panel":
+                self.replace(i, panel["shape_attributes"])
+                return
+        self.commit(self.im["regions"] + [panel])
 
     def copy(self):
         if not self.panel:

@@ -1,13 +1,13 @@
 import shutil
 import sys
-import traceback
 from html import escape
 from pathlib import Path
 
-from PySide6.QtCore import QLockFile, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QLockFile, Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import QDesktopServices, QImageReader, QPixmap, QTransform
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
@@ -32,6 +32,9 @@ from . import inference, packages
 from . import storage as db
 from .editor import Editor, button
 from .package_dialog import package_controls
+from .panel_dialog import PanelDialog
+from .refinement import start_session
+from .task import Task
 from .tile_view import TilePreview
 
 
@@ -100,31 +103,6 @@ class InferenceDialog(QDialog):
         self.stop_button.setEnabled(False)
 
 
-class Task(QThread):
-    report = Signal(str)
-    plan = Signal(object)
-    tile = Signal(int, bool)
-
-    def __init__(self, fn, interruptible=False):
-        super().__init__()
-        self.fn = fn
-        self.control = (
-            inference.JobControl(self.report.emit, self.plan.emit, self.tile.emit)
-            if interruptible
-            else None
-        )
-        self.error = None
-
-    def run(self):
-        try:
-            self.result = self.fn(self.control or self.report.emit)
-        except inference.InferenceStopped:
-            self.result = "Stopped. Completed automatic images were saved. Any unfinished replacement batch was discarded."
-        except Exception as ex:
-            traceback.print_exc()
-            self.error = str(ex) or type(ex).__name__
-
-
 def sam_choices(window):
     # Rank by memory budget but allow an explicit override.
     for size in dict.fromkeys([*window.sizes, "vit_b", "vit_l", "vit_h"]):
@@ -144,7 +122,7 @@ def model_label(home, path):
 class RunModel(QDialog):
     def __init__(self, window, stage, project):
         super().__init__(window)
-        self.panel = stage == "panel"
+        self.panel = stage in ("panel", "refine")
         self.setWindowTitle("Run SAM" if self.panel else "Find holes")
         self.setMinimumWidth(560)
         form = QFormLayout(self)
@@ -170,6 +148,27 @@ class RunModel(QDialog):
                         dict(mode=mode, model=str(path)),
                     )
         form.addRow("Checkpoint", self.model)
+        if stage == "refine":
+            self.setWindowTitle("Refine panel with SAM")
+            im = project["images"][project["index"]]
+            self.seed = QCheckBox("Use the current panel polygon as a mask prompt")
+            self.seed.setEnabled(inference.panel_of(im) is not None)
+            self.seed.setChecked(self.seed.isEnabled())
+            form.addRow(self.seed)
+            for i in range(self.model.count()):
+                if self.model.itemData(i)["sam"] == project["options"].get("sam"):
+                    self.model.setCurrentIndex(i)
+                    break
+            form.addRow(QLabel(window.hw))
+            form.addRow(
+                QLabel("Current image only. Apply a preview to update the panel.")
+            )
+            footer = QHBoxLayout()
+            footer.addStretch()
+            button(footer, "Cancel", self.reject)
+            button(footer, "Start preview", self.accept, True)
+            form.addRow(footer)
+            return
         self.scope = QComboBox()
         self.scope.addItems(
             ["Current image", f"Whole project ({len(project['images'])} images)"]
@@ -349,6 +348,7 @@ class Window(QMainWindow):
             self.busy.deleteLater()
             self.centralWidget().setEnabled(True)
             self.task = None
+            result = task.take_result()
             task.deleteLater()
             self.last_error = task.error
             if task.error:
@@ -366,7 +366,7 @@ class Window(QMainWindow):
                 if failed:
                     failed()
             else:
-                done(task.result)
+                done(result)
 
         task.finished.connect(stop)
         task.start()
@@ -787,12 +787,20 @@ class Window(QMainWindow):
         ed.back.connect(self.manager)
         ed.process.connect(process)
 
+        def show_preview(result=(None, None)):
+            preview = PanelDialog(self, ed.c, *result)
+            accepted = preview.exec()
+            preview.session = None
+            preview.deleteLater()
+            if accepted:
+                ed.apply_panel(preview.panel)
+
         def choose_model(stage):
             dialog = RunModel(self, stage, p)
             if not dialog.model.count():
                 driver = (
                     "Panel/SAM/vit_b, vit_l or vit_h"
-                    if stage == "panel"
+                    if dialog.panel
                     else "Holes/Semantic/UNet or Holes/Instance/MaskRCNN"
                 )
                 return QMessageBox.warning(
@@ -801,12 +809,23 @@ class Window(QMainWindow):
                     f"Place a trusted .pth file under Models/{driver}, or import locally in Projects → Models."
                     + (
                         ""
-                        if stage == "panel"
+                        if dialog.panel
                         else " For custom packages, use Models → Test Model first."
                     ),
                 )
             if not dialog.exec():
                 return
+            if stage == "refine":
+                seed = dialog.seed.isChecked()
+                options = dialog.model.currentData()
+                im = ed.c.im.copy()
+
+                def prepare(report):
+                    return start_session(
+                        self.home, self.common, folder, im, options, seed, report
+                    )
+
+                return self.work("Loading SAM for refinement…", prepare, show_preview)
             indices = (
                 list(range(len(p["images"])))
                 if dialog.scope.currentIndex()
@@ -863,7 +882,17 @@ class Window(QMainWindow):
             )
 
         ed.threshold_changed.connect(change_threshold)
-        ed.request.connect(lambda stage: self.refresh(then=lambda: choose_model(stage)))
+
+        def request(stage):
+            if stage == "simplify":
+                if inference.panel_of(ed.c.im) is None:
+                    ed.info.setText("Draw or detect a panel before simplifying it.")
+                    return
+                show_preview()
+            else:
+                self.refresh(then=lambda: choose_model(stage))
+
+        ed.request.connect(request)
 
         def finish():
             p["status"] = "Pending transfer"
@@ -910,6 +939,8 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet((Path(__file__).parent / "theme.qss").read_text())
     win = Window()
+    # Destroy child dialogs and their signal connections while Qt is still running.
+    app.aboutToQuit.connect(win.deleteLater)
     win.showMaximized()
     return app.exec()
 

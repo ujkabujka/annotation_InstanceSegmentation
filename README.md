@@ -129,6 +129,24 @@ Start with ViT-B. **Refresh** updates the catalog. The app lists all detected SA
 
 See [known issues and recovery](KNOWN_ISSUES.md) for the local backup and Windows checklist.
 
+### Refine a panel with SAM
+
+Automatic processing and **Run SAM…** still work on a batch without stopping for choices. To correct one image, use **Refine SAM…** in the vertical toolbar. This uses the same [SAM checkpoints](#test-sam-without-a-hole-model).
+
+1. Choose a checkpoint and **Start preview**. Leave **Use the current panel polygon as a mask prompt** checked to start from an imported, hand-drawn or detected panel. Clear it to start from automatic center and corner prompts. This also works when the image has no panel.
+2. Switch between up to three scored candidates. Cyan shows the preview. Dashed gold shows the saved panel. Check the outline visually, especially around the lifting attachment.
+3. **Left-click** a missed part of the panel to include it. **Right-click** an unwanted area such as the lifting attachment to exclude it. Wait for the new candidates before the next click. Each click builds on the selected result. Use **Ctrl+Z / Ctrl+Y** to undo or redo clicks and **Reset prompts** to return to the first predictions.
+4. Choose **Pixel tolerance** to smooth small deviations or **Vertex count** for an exact number of retained vertices. Adjust the slider or type a value. Every change previews the result from the selected contour. **Original contour** removes simplification. Zoom with the wheel, pan with middle drag, press **F** to fit or hold **H** to hide overlays.
+5. **Apply panel** or **Enter** commits one undoable edit. **Esc** discards the preview. Changing an existing panel preserves holes and requires fresh approval. Adding the last missing panel can start pending automatic hole detection.
+
+[See the preview with a synthetic panel and example scores](docs/panel-refinement.png)
+
+### Edit a panel without a model
+
+With **Select** active, click the panel boundary to enter **Edit panel**. Clicks inside the panel still select holes until you enter panel editing. If a hole overlaps the edge, use the **Edit panel** checkbox. Drag a vertex, **Ctrl+click** an edge to insert one, **Shift+click** a vertex to remove it, or **Alt+drag** to move the polygon. Uncheck **Edit panel** to resume hole editing.
+
+Use **Simplify…** for the same live polygon controls without SAM. **Draw panel** lets you trace a replacement from scratch. Press Enter to finish or Esc to cancel the draft. All saved vertices stay in original image coordinates.
+
 ### Live tile progress
 
 While finding holes, the progress dialog shows a scaled copy of the current photo at its saved rotation. Cyan outlines the panel. Dashed rectangles are pending, amber marks the tile being processed and green marks completed tiles. Overlapping rectangles are intentional. The count and percentage restart for each photo. Toggle **Show tiles** to see the photograph alone. The grid never edits the image or annotations.

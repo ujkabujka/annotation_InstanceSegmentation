@@ -5,7 +5,7 @@ digraph Pipeline {
  common [label="Common folder\nModels  ·  Projects  ·  Configuration"]
  project [label="Local project\nOriginals + project.json"]
  sam [label="SAM panel pass\nCenter and corner prompts",fillcolor="#393363"]
- draw [label="Resolve missing panels\nManual polygon",fillcolor="#694325"]
+ draw [label="Resolve missing panels\nDraw or refine with SAM",fillcolor="#694325"]
  tiles [label="Native RGB tiles\n512 × 512"]
  unet [label="Semantic · PyTorch or ONNX\nBlend → threshold → contours",fillcolor="#393363"]
  mask [label="Instance · PyTorch or ONNX\nMatch masks → pixel union",fillcolor="#393363"]
@@ -20,5 +20,7 @@ digraph Pipeline {
  project -> review [label=" manual mode"]
  review -> sam [label=" run SAM",style=dashed,constraint=false]
  review -> tiles [label=" find holes",style=dashed,constraint=false]
+ refine [label="Refine with SAM or edit polygon\nPreview → apply or cancel",fillcolor="#393363"]
+ review -> refine [label=" one image",style=dashed,dir=both]
  review -> final
 }

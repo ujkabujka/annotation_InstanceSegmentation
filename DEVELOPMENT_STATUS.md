@@ -2,6 +2,8 @@
 
 ## Current Windows test build
 
+**[Interactive panel refinement](README.md#refine-a-panel-with-sam)** adds optional polygon mask prompts, scored SAM candidates, positive and negative clicks, prompt undo and redo, and live simplification by pixel tolerance or vertex count. Select an edge to edit its vertices directly. **Draw panel** and **Simplify** work without SAM. Applying a new shape preserves existing holes and VIA region attributes. Automatic batches still run unattended.
+
 **Checkpoint Inspector** in Models shows training metadata and saved tensor names, shapes and data types. A separate trusted comparison highlights shape mismatches, missing keys and unexpected keys without assigning weights or approving the package.
 
 **Live tile progress** shows the rotated photograph, panel, overlapping crops, current tile and per-image completion count during semantic and instance inference.
@@ -26,7 +28,8 @@ This update addresses the eleven findings from the review of `67dac38`. Changes 
 
 ## Evidence
 
-- All 91 tests passed under Linux CPython 3.10.6 and 3.12.14 with Qt offscreen. Ruff lint, formatting and dependency checks passed.
+- All 98 tests passed under Linux CPython 3.10.6 and 3.12.14 with Qt offscreen. Ruff lint, formatting and dependency checks passed.
+- Interactive SAM tests cover a polygon seed, candidate selection, mask feedback, signed clicks, undo and redo, no usable masks, cancellation, original verification, worker cleanup and preserving holes on apply. An untrained ViT-B CPU smoke test exercised the SAM API with a polygon seed and both point labels. An offscreen run with synthetic predictions verified the checkpoint picker through Apply and Undo. A separate 10000 × 8000 image check preserved 800 native ellipses across all four rotations. An intermittent Linux shutdown crash occurred after the window closed. Scheduling window deletion before Qt exits passed ten repeated offscreen runs, five per Python version. Windows, CUDA memory use and accuracy on production panels remain unverified.
 - The inspector reproduced a synthetic Lightning checkpoint's two shape mismatches, one missing key and one unexpected key. Tests checked rejection of custom pickle objects, trust cancellation, snapshot integrity and comparison without applying weights or calling forward. Offscreen GUI runs exercised the catalog, metadata view, trust prompt and differences filter on both Python versions.
 - Synthetic semantic and instance ONNX jobs verified tile status order and per-image reset. Tests cover padding, the four rotations and failed predictions. An offscreen Qt smoke check with a simulated predictor paused at the first tile boundary, resumed and reached two of two. Windows and actual CUDA display responsiveness remain unverified.
 - New tests preserved both batched and unbatched hole probabilities exactly. A synthetic 12 × 10 pixel hole in overlapping tiles yielded one polygon at the expected coordinates. CPU smoke tests on both Python versions compared generated one- and two-channel U-Net checkpoints with the in-app and standalone ONNX exports. Windows, CUDA and production weights remain unverified.
