@@ -11,6 +11,8 @@ from contextlib import contextmanager
 
 import numpy as np
 
+from .semantic import output_settings
+
 
 def load_model(root, cfg, device):
     import torch
@@ -122,36 +124,36 @@ def predict(module, model, cfg, mode, device, image):
         y = torch.as_tensor(output).float()
         if not torch.isfinite(y).all():
             raise ValueError("Non-finite semantic output")
-        if not hasattr(module, "postprocess"):
-            if y.ndim == 2:
-                y = y[None, None]
-            elif y.ndim == 3:
-                y = y[None]
-            if y.ndim != 4 or y.shape[0] != 1:
-                raise ValueError("Expected one semantic output tensor")
-            spec = cfg.get("output", {})
-            if y.shape[-2:] != (512, 512):
-                if not spec.get("resize", False):
-                    raise ValueError(
-                        f"Expected 512 × 512 output, received {tuple(y.shape)}. Enable resize for lower-resolution logits."
-                    )
-                y = torch.nn.functional.interpolate(
-                    y, (512, 512), mode="bilinear", align_corners=False
-                )
-            activation = spec.get("activation", "sigmoid")
-            if activation == "softmax":
-                if y.shape[1] < 2:
-                    raise ValueError("Softmax requires at least two channels")
-                y = y.softmax(1)[:, spec.get("channel", 1)]
-            elif activation == "sigmoid":
-                y = y.sigmoid()
-            elif activation != "none":
-                raise ValueError("Choose sigmoid, softmax or none")
-        if y.shape not in ((512, 512), (1, 512, 512), (1, 1, 512, 512)):
+        if y.ndim == 2:
+            y = y[None, None]
+        elif y.ndim == 3:
+            y = y[None]
+        if y.ndim != 4 or y.shape[0] != 1 or not all(y.shape):
             raise ValueError(
-                f"Expected one 512 × 512 probability map, received {tuple(y.shape)}"
+                f"Expected one semantic tensor [1,C,H,W], received {tuple(y.shape)}"
             )
-        result = (y.reshape(512, 512),)
+        spec = cfg.get("output", {})
+        if hasattr(module, "postprocess"):
+            # Hooks already apply activation and resizing, but may return both classes.
+            spec = {"activation": "none", "channel": spec.get("channel", 1)}
+        activation, channel = output_settings(y.shape[1], spec)
+        if activation == "none" and ((y < 0).any() or (y > 1).any()):
+            raise ValueError(
+                "Expected probabilities in [0, 1]. Use softmax for two logits."
+            )
+        if y.shape[-2:] != (512, 512):
+            if not spec.get("resize", False):
+                raise ValueError(
+                    f"Expected 512 × 512 output, received {tuple(y.shape)}. Enable resize for lower-resolution logits."
+                )
+            y = torch.nn.functional.interpolate(
+                y, (512, 512), mode="bilinear", align_corners=False
+            )
+        if activation == "softmax":
+            y = y.softmax(1)
+        elif activation == "sigmoid":
+            y = y.sigmoid()
+        result = (y[0, channel],)
     for value in result:
         if not torch.isfinite(value).all() or (value < 0).any() or (value > 1).any():
             raise ValueError("Expected finite probabilities between 0 and 1")

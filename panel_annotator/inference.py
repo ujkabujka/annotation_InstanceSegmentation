@@ -156,7 +156,7 @@ def contours(mask, panel, offset=(0, 0)):
             )
 
 
-def unet():
+def unet(out_channels=1):
     from torch import cat, nn
 
     def block(a, b):
@@ -177,7 +177,7 @@ def unet():
                 nn.ConvTranspose2d(i * 2, i, 2, 2) for i in (128, 64, 32)
             )
             self.decode = nn.ModuleList(block(i * 2, i) for i in (128, 64, 32))
-            self.head = nn.Conv2d(32, 1, 1)
+            self.head = nn.Conv2d(32, out_channels, 1)
 
         def forward(self, x):
             skips = []
@@ -192,18 +192,33 @@ def unet():
     return UNet()
 
 
-def load(model, path, device):
+def load(model_from_state, path, device):
     import torch
 
     try:
         weights = torch.load(path, map_location="cpu", weights_only=True)
         state = weights.get("state_dict", weights)
+        model = model_from_state(state)
         model.load_state_dict(state, strict=True)
     except Exception as exc:
         raise RuntimeError(
-            f"Could not load {path} as {type(model).__name__}. Check the checkpoint architecture and file. {exc}"
+            f"Could not load {path}. Check the checkpoint architecture and file. {exc}"
         ) from exc
     return model.eval().to(device)
+
+
+def unet_from_state(state):
+    channels = state["head.weight"].shape[0]
+    if channels not in (1, 2):
+        raise ValueError("The built-in U-Net requires one or two output channels.")
+    return unet(channels)
+
+
+def unet_probabilities(logits):
+    # The built-in network ends in a bare convolution, unlike custom packages.
+    if logits.shape[1] == 2:
+        return logits.softmax(1)[0, 1]
+    return logits[0, 0].sigmoid()
 
 
 def sam_polygon(predictor, rgb):
@@ -389,7 +404,9 @@ def run(folder, project, report, device=None, *, checkpoint=True):
                 ) from exc
 
             size, path = opts["sam"]
-            predictor = SamPredictor(load(sam_model_registry[size](), path, device))
+            predictor = SamPredictor(
+                load(lambda _: sam_model_registry[size](), path, device)
+            )
 
             def detect(im):
                 if panel_of(im) is not None or im.get("attempted"):
@@ -449,23 +466,24 @@ def run(folder, project, report, device=None, *, checkpoint=True):
         if instance:
             from torchvision.models.detection import maskrcnn_resnet50_fpn
 
-            net = maskrcnn_resnet50_fpn(
-                weights=None,
-                weights_backbone=None,
-                num_classes=2,
-                min_size=512,
-                max_size=512,
-            )
+            def build(_):
+                return maskrcnn_resnet50_fpn(
+                    weights=None,
+                    weights_backbone=None,
+                    num_classes=2,
+                    min_size=512,
+                    max_size=512,
+                )
         else:
-            net = unet()
-        model = load(net, opts["model"], device)
+            build = unet_from_state
+        model = load(build, opts["model"], device)
 
         def tensor(tile):
             tile_progress()
             return torch.from_numpy(tile).permute(2, 0, 1).to(device).float() / 255
 
         def predict(tile):
-            return model(tensor(tile)[None])[0, 0].sigmoid().cpu().numpy()
+            return unet_probabilities(model(tensor(tile)[None])).cpu().numpy()
 
         def regions(image, panel):
             if instance:

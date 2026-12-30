@@ -1,5 +1,6 @@
 """Generate a disposable Lightning-style checkpoint without downloading weights."""
 
+import json
 import sys
 from pathlib import Path
 
@@ -12,7 +13,8 @@ def main():
     from model import build_model
 
     torch.manual_seed(42)
-    model = build_model({"width": 8})
+    config = json.loads((root / "config.json").read_text(encoding="utf8"))
+    model = build_model(config["architecture"]["parameters"])
     target = root / "demo.ckpt"
     with target.open("xb") as stream:
         torch.save(

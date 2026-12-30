@@ -3,6 +3,8 @@
 import cv2
 import numpy as np
 
+from .semantic import output_settings
+
 
 def probabilities(value):
     if not np.isfinite(value).all() or np.any(value < 0) or np.any(value > 1):
@@ -22,6 +24,9 @@ def semantic_map(output, spec):
         raise ValueError(
             f"Expected finite semantic output [1,C,H,W], received {data.shape}"
         )
+    activation, channel = output_settings(len(data), spec)
+    if activation == "none":
+        probabilities(data)
     if data.shape[1:] != (512, 512):
         if spec.get("resize") is not True:
             raise ValueError(
@@ -33,25 +38,13 @@ def semantic_map(output, spec):
                 for band in data
             ]
         )
-    activation = spec.get("activation", "sigmoid")
     if activation == "softmax":
-        channel = spec.get("channel", 1)
-        if len(data) < 2 or type(channel) is not int or not 0 <= channel < len(data):
-            raise ValueError(
-                "Softmax requires multiple channels and a valid output.channel"
-            )
         exp = np.exp(data - data.max(axis=0))
         result = exp[channel] / exp.sum(axis=0)
-    elif len(data) != 1:
-        raise ValueError(
-            "Expected one channel. For multiclass logits select softmax and a channel."
-        )
     elif activation == "sigmoid":
         result = np.exp(-np.logaddexp(0.0, -data[0]))
-    elif activation == "none":
-        result = data[0]
     else:
-        raise ValueError("Choose sigmoid, softmax or none")
+        result = data[channel]
     return probabilities(result)
 
 

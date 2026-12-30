@@ -12,6 +12,8 @@ Local starts are $s_i=\min(iS,\max(0,D-P))$. For 1000 pixels this gives 0, 384 a
 
 ## Semantic reconstruction
 
+For a package returning background and hole probabilities in $[1,2,512,512]$ order, tile $i$ contributes $p_i(u,v)=P_i[0,1,v,u]$. For two logits $z_0,z_1$ with softmax configured, $p_i=1/(1+\exp(z_0-z_1))$. Apply no additional activation to probabilities.
+
 Use a positive separable Hann window. For $k$ between 0 and 511,
 
 $$h(k)=\tfrac12(1-\cos(2\pi k/511)),\qquad w(u,v)=\max(0.01,h(u)h(v)).$$

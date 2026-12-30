@@ -57,6 +57,7 @@ class CreatePackage(QDialog):
             "Optional · copies Python and JSON files recursively"
         )
         self.hint = QLabel()
+        self.hint.setWordWrap(True)
         box.addWidget(self.hint)
         self.tabs = tabs = QTabWidget()
         self.script = QPlainTextEdit()
@@ -77,7 +78,7 @@ class CreatePackage(QDialog):
                         "mean": [0, 0, 0],
                         "std": [1, 1, 1],
                     },
-                    "output": {"activation": "sigmoid", "resize": False},
+                    "output": {"activation": "auto", "resize": False},
                 },
                 indent=2,
             )
@@ -90,7 +91,7 @@ class CreatePackage(QDialog):
             tabs.addTab(edit, label)
         self.graph_settings = {}
         for mode, output in [
-            ("Semantic", {"activation": "sigmoid", "resize": False}),
+            ("Semantic", {"activation": "auto", "resize": False}),
             ("Instance", {"scores": "scores", "masks": "masks"}),
         ]:
             cfg = {
@@ -123,6 +124,11 @@ class CreatePackage(QDialog):
             if self.onnx
             else "Select an ONNX file or paste Python for PyTorch. Review all helpers before sharing."
         )
+        if self.mode.currentText() == "Semantic":
+            self.hint.setText(
+                self.hint.text()
+                + "\nAuto uses sigmoid for one logit or channel 1 for background/hole probabilities. Choose softmax for two logits."
+            )
         for index in range(self.tabs.count()):
             visible = (
                 (index == 2 + self.mode.currentIndex()) if self.onnx else index < 2

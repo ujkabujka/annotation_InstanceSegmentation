@@ -2,6 +2,8 @@
 
 ## Current Windows test build
 
+**[Two-channel hole probabilities](docs/MODEL_PACKAGES.md#semantic-outputs)** work in PyTorch, ONNX and checkpoint conversion. The semantic worker selects channel 1 from a background and hole pair before blending. The built-in U-Net and bundled demo support one or two output logits with the matching checkpoint.
+
 **[Convert to ONNX](docs/ONNX.md#convert-a-pytorch-package-in-models)** in Models uses a selected or browsed PyTorch package. Run `Install-ONNX.cmd export` once in the AI environment. After trust confirmation, a CPU worker exports the verified checkpoint, checks the graph and compares probabilities on three tiles. The resulting local or common package needs its own Test Model approval. The source stays intact.
 
 **Large images** now use cached paths and a spatial index for drawing and picking, cached thumbnails and compact atomic saves that reuse unchanged annotations. Semantic reconstruction blends overlapping tiles in a rolling 512-row buffer. Each row is thresholded only after its final contribution.
@@ -20,7 +22,8 @@ This update addresses the eleven findings from the review of `67dac38`. Changes 
 
 ## Evidence
 
-- All 70 tests passed under Linux CPython 3.10.6 and 3.12.14 with Qt offscreen. Ruff lint, formatting and dependency checks passed.
+- All 80 tests passed under Linux CPython 3.10.6 and 3.12.14 with Qt offscreen. Ruff lint, formatting and dependency checks passed.
+- New tests preserved both batched and unbatched hole probabilities exactly. A synthetic 12 × 10 pixel hole in overlapping tiles yielded one polygon at the expected coordinates. CPU smoke tests on both Python versions compared generated one- and two-channel U-Net checkpoints with the in-app and standalone ONNX exports. Windows, CUDA and production weights remain unverified.
 - Offscreen GUI runs on both Python versions converted the example U-Net with helper modules and a generated Lightning-style checkpoint. Tests cover semantic and instance conversion, cancellation before code execution, incompatible preprocessing, tampered snapshots, name collisions and mask pixel comparison. Windows x64 wheel resolution succeeded for ONNX 1.19.1 with both runtime distributions on both Python versions.
 - A separate generated Mask R-CNN checkpoint produced different thresholded pixels in ONNX Runtime. The comparison rejected this conversion. Use PyTorch for packages that fail comparison and check successful exports on representative photographs.
 - The [editor benchmark](docs/DEVELOPMENT.md#performance-and-onnx-tests) compared the previous build with this one on Linux using a 10000 × 8000 pixmap and 40 records with 800 polygon holes each. Median warm atomic save time fell from 801.46 to 10.74 ms. Median zoomed overlay rendering fell from 5.90 to 0.10 ms and a vertex edit excluding save fell from 9.59 to 4.77 ms. These timings exclude decoding and display compositing.

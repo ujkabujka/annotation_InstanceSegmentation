@@ -8,6 +8,7 @@
 - Support unrestricted polygon vertex counts, native circles and ellipses, sticky tools and categories, same-image copying, zoom and optional guided review. Keep the panel locked outside panel editing. Require one panel, classification of all holes and explicit approval per image. Permit zero holes.
 - Preserve imported VIA file and region attributes. Transfer original images, combined VIA 2 annotations and a brief correction summary. Retain revisions. Keep training tiles and raw predictions out of the share. Version one assumes administrative access.
 - Support multi-file custom PyTorch hole packages, strict checkpoint loading, optional preprocessing and postprocessing hooks, and a mandatory 512 × 512 compatibility test. Require explicit trust for new code versions and retain tested copies for disconnected use.
+- Accept semantic background and hole probabilities as two channels. Blend channel 1 at full precision before applying the project threshold. Preserve single-channel and explicit logits support.
 - Support tested, single-file ONNX semantic and instance packages on CPU and compatible CUDA installations. Preserve the existing reconstruction and VIA coordinate contracts.
 - Convert trusted PyTorch packages in Models to new ONNX packages only after CPU comparison. Preserve the original and require Test Model before use.
 - Seed and repair semantic and instance administrator examples under Models/Examples in the common folder. Preserve existing files and exclude these references from discovery.

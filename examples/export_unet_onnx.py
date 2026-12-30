@@ -19,7 +19,7 @@ def main():
     args = parser.parse_args()
 
     sys.path.insert(0, str(source))
-    from model import build_model
+    from model import build_model, postprocess
 
     config = json.loads((source / "config.json").read_text(encoding="utf8"))
     net = build_model(config["architecture"]["parameters"])
@@ -45,15 +45,21 @@ def main():
             input_names=["rgb"],
             output_names=["logits"],
         )
-        expected = net(tile).sigmoid().numpy()
+        expected = postprocess(net(tile), config).numpy()
     session = ort.InferenceSession(graph.getvalue(), providers=["CPUExecutionProvider"])
     logits = session.run(["logits"], {"rgb": tile.numpy()})[0]
-    actual = np.exp(-np.logaddexp(0.0, -logits))
+    if logits.shape[1] == 2:
+        exp = np.exp(logits - logits.max(axis=1, keepdims=True))
+        actual = exp / exp.sum(axis=1, keepdims=True)
+    else:
+        actual = np.exp(-np.logaddexp(0.0, -logits))
     np.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-6)
     print("Maximum probability difference", float(np.max(np.abs(actual - expected))))
     settings = json.loads(
         (examples / "ONNXSemantic" / "config.json").read_text(encoding="utf8")
     )
+    if logits.shape[1] == 2:
+        settings["output"].update(activation="softmax", channel=1)
     settings["name"] = args.destination.name
     args.destination.mkdir(parents=True, exist_ok=False)
     (args.destination / "model.onnx").write_bytes(graph.getvalue())

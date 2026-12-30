@@ -58,7 +58,7 @@ Default normalization per RGB channel is `(pixel / scale - mean) / std` with sca
 
 | Task | Export contract |
 |---|---|
-| Semantic | A tensor of shape H×W, C×H×W or 1×C×H×W. Set `output.name` for graphs with multiple outputs. Use `activation` of `sigmoid` for one logit, `none` for one probability or `softmax` with a zero-based `channel` for multiclass logits. Set `resize` to true for bilinear resizing before activation. |
+| Semantic | A tensor of shape H×W, C×H×W or 1×C×H×W. Set `output.name` for graphs with multiple outputs. The default `auto` assumes one logit or two probabilities. For background and hole probabilities choose `none` and `channel` 1. For two logits choose `softmax` and `channel` 1. See [semantic outputs](MODEL_PACKAGES.md#semantic-outputs). Set `resize` to true for bilinear resizing before activation. |
 | Instance | Map `output.scores` and `output.masks` to the graph's output names. Return N scores and N full 512×512 masks, all in [0,1]. A leading batch of one and a singleton mask channel are accepted. Empty predictions are allowed. Export any decoding, box-to-mask placement and score activation inside the graph. |
 
 ## Test without trained weights

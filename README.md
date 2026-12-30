@@ -53,6 +53,8 @@ See the [ONNX deployment guide](docs/ONNX.md) for supported shapes, offline whee
 
 ## Custom PyTorch and Lightning packages
 
+**Two-channel hole models** can return `[1, 2, 512, 512]` or `[2, 512, 512]` with background first and hole second. For probabilities set `"output": {"activation": "none", "channel": 1}` in the source package's config.json. For raw two-channel logits use `"softmax"` instead. After changing a package, run **Models → Test Model** and select the new version. See [semantic outputs](docs/MODEL_PACKAGES.md#semantic-outputs).
+
 Choose **Models → Create Model Package** to paste a script, include helper modules, select a `.ckpt`, `.pth` or `.pt` file and configure normalization. Select the saved package and choose **Test Model**. Only trust code you have reviewed. After a successful 512 × 512 test, the cached version is available offline in **Find holes** and **New project**.
 
 Try the [multi-file U-Net example and setup instructions](docs/MODEL_PACKAGES.md). Generate its untrained checkpoint once from the repository root with `.\.venv\Scripts\python.exe .\examples\make_demo.py`. Copy `examples\ExampleUNet` into `Models\Holes\Semantic` under the common folder. Do not use its random predictions as training labels.

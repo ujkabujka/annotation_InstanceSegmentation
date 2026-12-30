@@ -75,12 +75,27 @@ You can also create folders by hand under `Models/Holes/Semantic/<name>` or `Mod
 }
 ```
 
+## Semantic outputs
+
+PyTorch and ONNX packages use the same zero-based channel convention. With two probability maps, channel 0 is background and channel 1 is the hole. For example, a pixel with probabilities `[0.08, 0.92]` contributes exactly `0.92` to tile reconstruction. Only the blended map is thresholded.
+
+| Model returns | Output settings in config.json |
+|---|---|
+| Two probabilities, shape `[1,2,512,512]` or `[2,512,512]` | `"output": {"activation": "none", "channel": 1}` |
+| Two or more raw class logits | `"output": {"activation": "softmax", "channel": 1}` |
+| One raw logit per pixel | `"output": {"activation": "sigmoid"}` |
+| One probability per pixel | `"output": {"activation": "none"}` |
+
+The default `auto` setting assumes one logit or two probabilities based on channel count. It never guesses from a tile's values. Use the explicit setting for your trained network if these assumptions differ. For an older package with `sigmoid` configured, update the source config and rerun **Test Model**. Existing projects retain their selected version until you choose the new one in **Find holes**.
+
+If `model.py` defines `postprocess`, it must return final probabilities. It may return the full pair or just the hole map. Remove any extra sigmoid or softmax from this hook if the network already produces probabilities. The app still selects the configured channel for pairs. **Convert to ONNX** preserves the selection.
+
 ## Python interface
 
 - `build_model(config)` receives **architecture.parameters** and returns a PyTorch module. Construct the exact architecture locally, with downloads disabled. Helpers may use relative imports such as `from .layers.blocks import block`. Load JSON assets relative to `Path(__file__).parent`.
 - Optional `preprocess(image, config)` receives an RGB uint8 NumPy array of shape 512 × 512 × 3 and the full configuration. Return a CHW or single-image NCHW tensor. Otherwise the app uses float32 channels with `(RGB / scale - mean) / std`. The model receives a batched tensor on the selected device.
 - Optional `postprocess(output, config)` receives the raw model result and full configuration. Return the final probabilities. This bypasses default resizing and activation. Leave thresholding to the app.
-- **Semantic** expects a single 512 × 512 probability map. Without a hook, a tensor, dictionary with `logits`, or object with `.logits` is accepted. For lower resolution Hugging Face SegFormer logits set `resize` to true. Bilinear interpolation uses `align_corners=False`. Select `sigmoid` for binary logits, `none` for probabilities, or `softmax` plus a zero-based `channel` (default 1) for multiclass logits. Match the training normalization.
+- **Semantic** accepts the [outputs above](#semantic-outputs) and extracts one 512 × 512 hole map. Without a hook, a tensor, dictionary with `logits`, or object with `.logits` is accepted. For lower resolution Hugging Face SegFormer logits set `resize` to true. Bilinear interpolation uses `align_corners=False`. Select `sigmoid` for binary logits, `none` for probabilities, or `softmax` plus a zero-based `channel` (default 1) for multiclass logits. Match the training normalization.
 - **Instance** uses `"task": "instance_segmentation"`. Return a dictionary with `scores` of shape N and `masks` of shape N × 512 × 512 or N × 1 × 512 × 512. A one-item list of this dictionary also works. Scores and masks must already be probabilities in [0, 1]. Wrap networks that expect lists of inputs inside a module that accepts a batch tensor. The existing instance merger handles tile overlaps.
 
 ## Compatibility and trust

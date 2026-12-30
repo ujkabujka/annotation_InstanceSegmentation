@@ -16,9 +16,11 @@ def settings_for(cfg, mode, custom):
         output = {"scores": "scores", "masks": "masks"}
     elif custom:
         output = {"name": "probabilities", "activation": "none"}
+        if "channel" in cfg.get("output", {}):
+            output["channel"] = cfg["output"]["channel"]
     else:
         options = cfg.get("output", {})
-        output = {"name": "output", "activation": options.get("activation", "sigmoid")}
+        output = {"name": "output", "activation": options.get("activation", "auto")}
         for key in ("channel", "resize"):
             if key in options:
                 output[key] = options[key]

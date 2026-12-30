@@ -5,7 +5,7 @@
   "architecture": {
     "script": "model.py",
     "factory": "build_model",
-    "parameters": {"width": 8}
+    "parameters": {"width": 8, "out_channels": 1}
   },
   "checkpoint": {
     "file": "demo.ckpt",
